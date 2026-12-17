@@ -51,7 +51,7 @@ const iaaOrderProgressStepsData = [
 
 const getStepIcon = (title) => {
     if(title.includes('Uploading Your Complete Report')) return 'cloud-upload';
-    if(title === 'Research Title') return 'heading';
+    if(title === 'Research Title') return 'type';
     if(title === 'My Supervisor') return 'user-check';
     if(title === 'Certification') return 'badge-check';
     if(title === 'Abstract') return 'file-text';

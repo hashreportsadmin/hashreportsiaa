@@ -353,11 +353,14 @@ const StudentDashboard = ({ onLogout }) => {
     const unreadNotificationsCount = notifications.filter(n => !n.objectData.isRead).length;
 
     const handleUploadLogbookClick = () => {
-        if (currentOrder) {
+        // Logbooks only exist for Field Report orders, so a Research Report
+        // in progress doesn't count here.
+        const currentFieldOrder = userOrders.find(o => !isOrderCompleted(o.objectData) && !isResearchOrder(o.objectData));
+        if (currentFieldOrder) {
             pushInnerScreenState();
             setTrackingKey(Date.now());
             setInitialTrackingStep(0);
-            setViewingOrderId(currentOrder.objectId);
+            setViewingOrderId(currentFieldOrder.objectId);
             setSkipAnimations(true);
         } else {
             setShowNoOrderUploadPopup(true);
@@ -1299,7 +1302,7 @@ const StudentDashboard = ({ onLogout }) => {
                         <div className="flex flex-col items-center text-center gap-3 relative z-10">
                             <div className="icon-triangle-alert text-orange-500 text-5xl shrink-0"></div>
                             <p className="text-sm font-bold text-orange-900 leading-relaxed">
-                                You have no any order. Place a New Order to start Uploading Logbooks.
+                                You have no any Field Report Order placed. Uploading Logbooks is only for Field Report Orders.
                             </p>
                         </div>
                         <div className="absolute bottom-0 left-0 h-1 bg-orange-500 animate-shrink-4s"></div>

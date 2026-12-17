@@ -1648,7 +1648,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
         org: { icon: 'building', text: 'Organization Details' },
         location: { icon: 'map-pin', text: 'Location' },
         dates: { icon: 'calendar-days', text: 'Field Dates' },
-        title: { icon: 'heading', text: 'Title' },
+        title: { icon: 'type', text: 'Title' },
         supervisor: { icon: 'user-check', text: 'Supervisor' },
         payment: { icon: 'wallet', text: 'Payment Details' },
         confirm: { icon: 'circle-check', text: 'Confirmation' }
@@ -1881,7 +1881,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                     <div className="flex items-center justify-between w-full mb-3">
                         {Array.from({ length: totalSteps }, (_, k) => k + 1).map((i, index) => (
                             <React.Fragment key={i}>
-                                <div className={`w-8 h-8 rounded-full flex shrink-0 items-center justify-center text-xs font-bold border-2 transition-colors relative z-10 ${i < step ? 'bg-green-500 border-green-500 text-white' : i === step ? 'bg-white border-[var(--primary-color)] text-[var(--primary-color)]' : 'bg-white border-gray-200 text-gray-400'}`}>
+                                <div className={`w-8 h-8 rounded-full flex shrink-0 items-center justify-center text-xs font-bold border-2 transition-colors relative z-10 ${i < step ? 'bg-green-500 border-green-500 text-white' : i === step ? 'bg-[var(--primary-color)] border-[var(--primary-color)] text-white' : 'bg-white border-gray-200 text-gray-400'}`}>
                                     {i < step ? <div className="icon-check text-sm font-bold"></div> : i}
                                 </div>
                                 {index < totalSteps - 1 && (
@@ -2087,8 +2087,9 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                             ].map(opt => {
                                 const selected = formData.titleOption === opt.value;
                                 return (
+                                    <React.Fragment key={opt.value}>
                                     <div 
-                                        key={opt.value}
+
                                         onClick={() => {
                                             if (opt.value === 'HAVE') {
                                                 // tapping it again un-selects it, which hides the Title field
@@ -2110,10 +2111,9 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                         </div>
                                         <span className="shrink-0 bg-white shadow-sm border border-gray-100 text-[var(--primary-color)] text-xs font-bold px-2 py-1 rounded">{formatTZS(opt.price)}</span>
                                     </div>
-                                );
-                            })}
+                                    {/* The Title field sits right under the "I Have My Title" choice */}
+                                    {opt.value === 'HAVE' && formData.titleOption === 'HAVE' && (
 
-                            {formData.titleOption === 'HAVE' && (
                                 <div className="animate-fade-in-up">
                                     <label className="form-label">Title</label>
                                     <textarea
@@ -2134,7 +2134,12 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                         {Math.min(countWords(formData.researchTitle), MIN_TITLE_WORDS)}/{MIN_TITLE_WORDS} words minimum
                                     </p>
                                 </div>
-                            )}
+
+                                    )}
+                                    </React.Fragment>
+                                );
+                            })}
+
                         </div>
                     )}
 

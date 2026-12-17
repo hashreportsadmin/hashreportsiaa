@@ -60,7 +60,7 @@ const useCachedState = (cacheKey, initialValue) => {
 };
 
 const getAdminStepIcon = (title) => {
-    if(title === 'Research Title') return 'heading';
+    if(title === 'Research Title') return 'type';
     if(title === 'My Supervisor') return 'user-check';
     if(title === 'Certification') return 'badge-check';
     if(title === 'Abstract') return 'file-text';
