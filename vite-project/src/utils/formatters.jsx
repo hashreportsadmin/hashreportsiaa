@@ -69,5 +69,85 @@ const formatEmail = (val, oldVal) => {
     return val.replace(/@gmail\.com.*$/, '@gmail.com');
 };
 
-export { formatFullName, formatRegNumber, formatPhone, formatEmail };
+// ---------------------------------------------------------------------
+// Research Report helpers
+// ---------------------------------------------------------------------
+
+// Prices (TZS) for a Research Report, depending on whether the student
+// already has a title. Field Reports are a flat 15,000.
+const RESEARCH_PRICE_HAVE_TITLE = 25000;
+const RESEARCH_PRICE_NO_TITLE = 28000;
+const FIELD_PRICE = 15000;
+
+const isResearchOrder = (orderData) => orderData?.reportType === 'Research Report';
+
+// Amount (number) a given order costs.
+const getOrderAmount = (orderData) => {
+    if (!isResearchOrder(orderData)) return FIELD_PRICE;
+    return orderData.titleOption === 'HAVE' ? RESEARCH_PRICE_HAVE_TITLE : RESEARCH_PRICE_NO_TITLE;
+};
+
+const formatTZS = (n) => 'TZS ' + Number(n).toLocaleString('en-US');
+
+// An order is "completed" once it has been settled AND the final report
+// file has been uploaded. Completed orders only live under My Orders.
+const isOrderCompleted = (orderData) => !!(orderData?.settled && orderData?.reportPdfUrl);
+
+// The database escapes < > " ' into HTML entities on save (see db.jsx).
+// Free-text fields (titles) need turning back into plain text before they
+// are shown in an input box or edited.
+const decodeEntities = (str) => {
+    if (typeof str !== 'string') return str || '';
+    return str
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;/g, "'");
+};
+
+// Words = whitespace separated chunks that contain at least one letter or digit.
+const countWords = (str) => (str || '').trim().split(/\s+/).filter(w => /[A-Za-z0-9]/.test(w)).length;
+
+// Research title: capital letters only, single line, single spaces.
+const formatResearchTitle = (val) => (val || '')
+    .toUpperCase()
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trimStart();
+
+// Supervisor's name: capital letters, full stops and dashes only.
+const formatSupervisorName = (val) => (val || '')
+    .toUpperCase()
+    .replace(/[^A-Z.\-\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trimStart();
+
+// ---------------------------------------------------------------------
+// Order numbers: HR0801-FRxx (Field Report) and HR0801-RRxx (Research
+// Report), numbered consecutively within each type.
+// ---------------------------------------------------------------------
+const ORDER_NUMBER_PREFIX = 'HR0801';
+const makeOrderNumber = (isResearch, n) =>
+    `${ORDER_NUMBER_PREFIX}-${isResearch ? 'RR' : 'FR'}${String(n).padStart(2, '0')}`;
+// The running number at the end of any stored order number (old or new format).
+const orderNumberSeq = (stored) => {
+    const m = /(\d+)$/.exec(String(stored || ''));
+    return m ? parseInt(m[1], 10) : NaN;
+};
+// Orders numbered before this format existed ("HR0801-05", "RR-03") keep
+// their running number but are shown in the new format.
+const normalizeOrderNumber = (stored, isResearch) => {
+    if (!stored) return stored;
+    if (/^HR0801-(FR|RR)\d+$/.test(stored)) return stored;
+    if (/^(HR0801|RR)-\d+$/.test(stored)) return makeOrderNumber(isResearch, orderNumberSeq(stored));
+    return stored;
+};
+
+export {
+    ORDER_NUMBER_PREFIX, makeOrderNumber, orderNumberSeq, normalizeOrderNumber,
+    formatFullName, formatRegNumber, formatPhone, formatEmail,
+    RESEARCH_PRICE_HAVE_TITLE, RESEARCH_PRICE_NO_TITLE, FIELD_PRICE,
+    isResearchOrder, getOrderAmount, formatTZS, isOrderCompleted,
+    decodeEntities, countWords, formatResearchTitle, formatSupervisorName
+};
 export default formatEmail;

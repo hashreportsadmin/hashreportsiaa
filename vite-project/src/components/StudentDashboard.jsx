@@ -4,7 +4,7 @@ import { OrderProgress } from './OrderProgress';
 import { Popup, ValidatedInput } from './SharedUI';
 import { Welcome } from './Welcome';
 import { calculateOrderProgress, dbCreateObject, dbGetStudentDashboardData, dbListMinimalByField, dbListObjects, dbListObjectsByField, dbUpdateObject } from '../utils/db';
-import { formatPhone } from '../utils/formatters';
+import { makeOrderNumber, normalizeOrderNumber, formatPhone, isResearchOrder, isOrderCompleted, getOrderAmount, formatTZS } from '../utils/formatters';
 
 // --- Dashboard order/logbook cache ---------------------------------------
 // Every login (or browser refresh) does exactly ONE fresh load of orders +
@@ -165,7 +165,7 @@ const StudentDashboard = ({ onLogout }) => {
             // Only fetch the full platform-wide paid list if this student
             // actually has a legacy PAID order still missing its permanent
             // number - the rare/temporary case, not the common one.
-            const needsLegacyFallback = myOrders.some(o => o.objectData.status === 'PAID' && !o.objectData.orderNumber);
+            const needsLegacyFallback = myOrders.some(o => !isResearchOrder(o.objectData) && o.objectData.status === 'PAID' && !o.objectData.orderNumber);
             if (needsLegacyFallback) {
                 try {
                     const paidRes = await dbListMinimalByField('field_report_order', 'status', 'PAID');
@@ -250,11 +250,14 @@ const StudentDashboard = ({ onLogout }) => {
 
 
     const handlePlaceNewOrderClick = () => {
-        if (userOrders.length > 0) {
+        // Only an order that is still in progress blocks a new one -
+        // completed orders just stay under My Orders.
+        const activeOrder = userOrders.find(o => !isOrderCompleted(o.objectData));
+        if (activeOrder) {
             let isExecuting = false;
             setConfirmAction({
                 title: "Order In Progress",
-                message: "You already have a Field Report Order In Progress. Do you want to Cancel it and Place a New Order?",
+                message: `You already have a ${isResearchOrder(activeOrder.objectData) ? 'Research' : 'Field'} Report Order In Progress. Do you want to Cancel it and Place a New Order?`,
                 icon: "⚠️",
                 confirmText: "CANCEL ORDER",
                 cancelText: "NO",
@@ -264,11 +267,13 @@ const StudentDashboard = ({ onLogout }) => {
                     isExecuting = true;
                     setConfirmAction(prev => ({ ...prev, confirmText: "CANCELING..." }));
                     try {
-                        await dbUpdateObject('field_report_order', userOrders[0].objectId, {
-                            ...userOrders[0].objectData,
+                        await dbUpdateObject('field_report_order', activeOrder.objectId, {
+                            ...activeOrder.objectData,
+                            // remembered so an admin restore can put the order back exactly as it was
+                            statusBeforeCancel: activeOrder.objectData.status,
                             status: 'CANCELLED'
                         });
-                        updateUserOrders(prev => prev.filter(o => o.objectId !== userOrders[0].objectId));
+                        updateUserOrders(prev => prev.filter(o => o.objectId !== activeOrder.objectId));
                         setOrderFlowKey(prev => prev + 1);
                         pushInnerScreenState();
                         setShowOrderFlow(true);
@@ -304,12 +309,13 @@ const StudentDashboard = ({ onLogout }) => {
                     if (order) {
                         await dbUpdateObject('field_report_order', orderId, {
                             ...order.objectData,
+                            statusBeforeCancel: order.objectData.status,
                             status: 'CANCELLED'
                         });
                         await dbCreateObject('notification', {
                             regNumber: user.regNumber,
                             title: 'Order Cancelled',
-                            message: `Your order for ${order.objectData.organizationName} has been cancelled successfully.`,
+                            message: `Your order for ${isResearchOrder(order.objectData) ? 'Research Report' : order.objectData.organizationName} has been cancelled successfully.`,
                             isRead: false,
                             icon: 'circle-x'
                         });
@@ -326,7 +332,15 @@ const StudentDashboard = ({ onLogout }) => {
 
 
 
-    const currentOrder = userOrders[0]; // Gets the latest order
+    // "Your Order in Progress" only ever shows the latest order that is NOT
+    // completed yet. Completed orders (settled + report uploaded) appear
+    // under My Orders only.
+    const currentOrder = userOrders.find(o => !isOrderCompleted(o.objectData));
+    // Card heading: Research Reports have no organization, so they are
+    // simply labelled "RESEARCH REPORT".
+    const getOrderCardTitle = (od) => isResearchOrder(od)
+        ? 'RESEARCH REPORT'
+        : `${(od.reportType || '').toUpperCase()} - ${(od.organizationName || '').toUpperCase()}`;
     const viewingOrder = userOrders.find(o => o.objectId === viewingOrderId);
 
     React.useEffect(() => {
@@ -417,10 +431,10 @@ const StudentDashboard = ({ onLogout }) => {
     const getOrderNumber = (order) => {
         // Fast path: the number is already permanently stored on the row -
         // no platform-wide lookup needed at all for the common case.
-        if (order.objectData.orderNumber) return order.objectData.orderNumber;
+        if (order.objectData.orderNumber) return normalizeOrderNumber(order.objectData.orderNumber, isResearchOrder(order.objectData));
         if (order.objectData.status === 'PAID') {
             const index = allPaidOrders.findIndex(o => o.objectId === order.objectId);
-            return `HR0801-${String(index + 1).padStart(2, '0')}`;
+            return makeOrderNumber(false, index + 1);
         }
         return `Order #${order.objectId.substring(order.objectId.length - 6).toUpperCase()}`;
     };
@@ -838,8 +852,8 @@ const StudentDashboard = ({ onLogout }) => {
                                 </button>
                             </div>
                             <div className="pl-1.5">
-                                <h4 className="font-bold text-gray-900 text-xs mb-1 truncate" title={`${currentOrder.objectData.reportType} - ${currentOrder.objectData.organizationName}`}>
-                                    {currentOrder.objectData.reportType.toUpperCase()} - {currentOrder.objectData.organizationName.toUpperCase()}
+                                <h4 className="font-bold text-gray-900 text-xs mb-1 truncate" title={getOrderCardTitle(currentOrder.objectData)}>
+                                    {getOrderCardTitle(currentOrder.objectData)}
                                 </h4>
                                 <div className="flex items-center justify-between mb-2">
                                     <div className="flex items-center gap-1.5 text-gray-500 text-[10px]">
@@ -1017,8 +1031,8 @@ const StudentDashboard = ({ onLogout }) => {
                                             </button>
                                         </div>
                                         <div className="pl-1.5">
-                                            <h4 className="font-bold text-gray-900 text-xs mb-1 truncate" title={`${order.objectData.reportType} - ${order.objectData.organizationName}`}>
-                                                {order.objectData.reportType.toUpperCase()} - {order.objectData.organizationName.toUpperCase()}
+                                            <h4 className="font-bold text-gray-900 text-xs mb-1 truncate" title={getOrderCardTitle(order.objectData)}>
+                                                {getOrderCardTitle(order.objectData)}
                                             </h4>
                                             <div className="flex items-center justify-between mb-2">
                                                 <div className="flex items-center gap-1.5 text-gray-500 text-[10px]">
@@ -1384,7 +1398,7 @@ const StudentDashboard = ({ onLogout }) => {
                                         <img src="https://app.trickle.so/storage/public/images/usr_1879f92188000001/9ffa4a22-6369-4e42-96d1-cdfd16a902a8.png" alt="Airtel Money Logo" className="w-12 h-9 object-contain drop-shadow-sm" />
                                         <span className="font-bold text-lg">Airtel Money</span>
                                     </div>
-                                    <span className="bg-white/20 px-2 py-1 rounded text-xs font-bold border border-white/40">TZS 15,000</span>
+                                    <span className="bg-white/20 px-2 py-1 rounded text-xs font-bold border border-white/40">{formatTZS(getOrderAmount((currentOrder || userOrders[0])?.objectData))}</span>
                                 </div>
                                 <div className="p-5">
                                     <p className="text-[11px] text-green-600 font-bold mb-2 text-center truncate w-full">Order Yako Imehifadhiwa. Lipia Ianze Kufanyiwa Kazi.</p>
@@ -1442,7 +1456,7 @@ const StudentDashboard = ({ onLogout }) => {
                                     </div>
 
                                     <p className="text-[10px] text-gray-600 mb-5 bg-gray-50 p-3 rounded-lg border border-gray-100 leading-relaxed text-center">
-                                        Order yako itapewa Namba ya kufanyiwa kazi itakapolipiwa tu, lipia TZS 15,000 ili Order yako ifanyiwe kazi mapema zaidi. Hakikisha unalipia kwa kutumia Namba ya malipo uliyoweka na kama itakuwa tofauti badilisha hapo juu tafadhali.
+                                        Order yako itapewa Namba ya kufanyiwa kazi itakapolipiwa tu, lipia {formatTZS(getOrderAmount((currentOrder || userOrders[0])?.objectData))} ili Order yako ifanyiwe kazi mapema zaidi. Hakikisha unalipia kwa kutumia Namba ya malipo uliyoweka na kama itakuwa tofauti badilisha hapo juu tafadhali.
                                     </p>
 
                                     <button onClick={() => window.history.back()} className="btn-primary w-full shadow-md py-2.5">

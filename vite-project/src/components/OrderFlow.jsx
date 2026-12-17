@@ -1,7 +1,18 @@
 import React from 'react';
 import { CustomSelect, ValidatedInput } from './SharedUI';
 import { dbCreateObject } from '../utils/db';
-import { formatPhone } from '../utils/formatters';
+import {
+    formatPhone, formatResearchTitle, formatSupervisorName, countWords, formatTZS,
+    RESEARCH_PRICE_HAVE_TITLE, RESEARCH_PRICE_NO_TITLE
+} from '../utils/formatters';
+
+// Field Report orders open on 1st August 2027. Flip this to true then (or
+// replace it with a date check) and the original Field Report flow below
+// becomes selectable again - nothing else needs to change.
+const FIELD_REPORT_ENABLED = false;
+
+const MIN_TITLE_WORDS = 10;
+const MIN_SUPERVISOR_WORDS = 2;
 
 const orgMapping = {
     "T24-03-24618": "MAFAO-AUDITING",
@@ -1633,12 +1644,14 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
     const [step, setStep] = React.useState(1);
     
     const stepTitles = {
-        1: { icon: 'file-text', text: 'Report Type' },
-        2: { icon: 'building', text: 'Organization Details' },
-        3: { icon: 'map-pin', text: 'Location' },
-        4: { icon: 'calendar-days', text: 'Field Dates' },
-        5: { icon: 'wallet', text: 'Payment Details' },
-        6: { icon: 'circle-check', text: 'Confirmation' }
+        type: { icon: 'file-text', text: 'Report Type' },
+        org: { icon: 'building', text: 'Organization Details' },
+        location: { icon: 'map-pin', text: 'Location' },
+        dates: { icon: 'calendar-days', text: 'Field Dates' },
+        title: { icon: 'heading', text: 'Title' },
+        supervisor: { icon: 'user-check', text: 'Supervisor' },
+        payment: { icon: 'wallet', text: 'Payment Details' },
+        confirm: { icon: 'circle-check', text: 'Confirmation' }
     };
     const [openDropdown, setOpenDropdown] = React.useState(null);
     const [formData, setFormData] = React.useState({
@@ -1649,10 +1662,25 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
         district: '',
         startDate: '',
         endDate: '',
+        titleOption: '', // 'HAVE' | 'NONE' (Research Report only)
+        researchTitle: '',
+        supervisorName: '',
         paymentPhone: '',
         paymentName: ''
     });
     const [showResearchMsg, setShowResearchMsg] = React.useState(false);
+    const [showFieldMsg, setShowFieldMsg] = React.useState(false);
+    const titleRef = React.useRef(null);
+
+    const isResearch = formData.reportType === 'Research Report';
+    // The list of steps depends on which report type was picked. Until one
+    // is picked we show the (longer) Field Report layout.
+    const stepKeys = isResearch
+        ? ['type', 'title', 'supervisor', 'payment', 'confirm']
+        : ['type', 'org', 'location', 'dates', 'payment', 'confirm'];
+    const totalSteps = stepKeys.length;
+    const stepKey = stepKeys[step - 1] || 'type';
+    const researchAmount = formData.titleOption === 'HAVE' ? RESEARCH_PRICE_HAVE_TITLE : RESEARCH_PRICE_NO_TITLE;
     const [isLoading, setIsLoading] = React.useState(false);
     const [submitStatus, setSubmitStatus] = React.useState('idle'); // idle, loading, success
     const [animatedEndDate, setAnimatedEndDate] = React.useState('');
@@ -1668,9 +1696,14 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                 district: '',
                 startDate: '',
                 endDate: '',
+                titleOption: '',
+                researchTitle: '',
+                supervisorName: '',
                 paymentPhone: '',
                 paymentName: ''
             });
+            setShowFieldMsg(false);
+            setShowResearchMsg(false);
             setOpenDropdown(null);
             setSubmitStatus('idle');
             setAnimatedEndDate('');
@@ -1730,6 +1763,15 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
         }
     }, [formData.startDate, formData.endDate]);
 
+    // Keep the Title box tall enough to show everything that was typed.
+    React.useLayoutEffect(() => {
+        const el = titleRef.current;
+        if (el) {
+            el.style.height = 'auto';
+            el.style.height = el.scrollHeight + 'px';
+        }
+    }, [formData.researchTitle, formData.titleOption, step]);
+
     if (!isOpen) return null;
 
     const toTitleCase = (str) => {
@@ -1758,12 +1800,17 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
     const handleBack = () => setStep(s => s - 1);
 
     const isStepValid = () => {
-        switch(step) {
-            case 1: return formData.reportType === 'Field Report';
-            case 2: return formData.organizationName.length > 2 && formData.zone;
-            case 3: return formData.region && formData.district;
-            case 4: return formData.startDate && formData.endDate;
-            case 5: return formData.paymentPhone.length === 13 && formData.paymentName.trim().split(/\s+/).length === 3;
+        switch(stepKey) {
+            case 'type': return isResearch || (FIELD_REPORT_ENABLED && formData.reportType === 'Field Report');
+            case 'org': return formData.organizationName.length > 2 && formData.zone;
+            case 'location': return formData.region && formData.district;
+            case 'dates': return formData.startDate && formData.endDate;
+            case 'title':
+                if (formData.titleOption === 'NONE') return true;
+                if (formData.titleOption === 'HAVE') return countWords(formData.researchTitle) >= MIN_TITLE_WORDS;
+                return false;
+            case 'supervisor': return countWords(formData.supervisorName) >= MIN_SUPERVISOR_WORDS;
+            case 'payment': return formData.paymentPhone.length === 13 && formData.paymentName.trim().split(/\s+/).length === 3;
             default: return true;
         }
     };
@@ -1771,7 +1818,21 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
     const submitOrder = async () => {
         setSubmitStatus('loading');
         try {
-            const newOrder = await dbCreateObject('field_report_order', {
+            // Research Reports have no organization, location or field
+            // dates - they carry a title (or "no title yet") and a
+            // supervisor instead. Both kinds are saved in the same Supabase
+            // table and told apart by reportType.
+            const orderPayload = isResearch ? {
+                regNumber: user.regNumber,
+                reportType: 'Research Report',
+                titleOption: formData.titleOption,
+                researchTitle: formData.titleOption === 'HAVE' ? formData.researchTitle.trim() : '',
+                supervisorName: formData.supervisorName.trim(),
+                amount: researchAmount,
+                paymentPhone: formData.paymentPhone,
+                paymentName: formData.paymentName,
+                status: 'UNPAID'
+            } : {
                 regNumber: user.regNumber,
                 reportType: formData.reportType,
                 organizationName: formData.organizationName,
@@ -1783,12 +1844,13 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                 paymentPhone: formData.paymentPhone,
                 paymentName: formData.paymentName,
                 status: 'UNPAID'
-            });
+            };
+            const newOrder = await dbCreateObject('field_report_order', orderPayload);
             
             await dbCreateObject('notification', {
                 regNumber: user.regNumber,
                 title: 'Order Placed',
-                message: `Your order for ${formData.organizationName} has been received. Please complete the payment to start processing.`,
+                message: `Your ${isResearch ? 'Research Report' : formData.organizationName} order has been received. Please complete the payment to start processing.`,
                 isRead: false,
                 icon: 'file-plus'
             });
@@ -1817,12 +1879,12 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                 {/* Progress Indicators & Fixed Title */}
                 <div className="px-6 py-3 border-b border-gray-100 shrink-0 bg-white z-20">
                     <div className="flex items-center justify-between w-full mb-3">
-                        {[1,2,3,4,5,6].map((i, index) => (
+                        {Array.from({ length: totalSteps }, (_, k) => k + 1).map((i, index) => (
                             <React.Fragment key={i}>
                                 <div className={`w-8 h-8 rounded-full flex shrink-0 items-center justify-center text-xs font-bold border-2 transition-colors relative z-10 ${i < step ? 'bg-green-500 border-green-500 text-white' : i === step ? 'bg-white border-[var(--primary-color)] text-[var(--primary-color)]' : 'bg-white border-gray-200 text-gray-400'}`}>
                                     {i < step ? <div className="icon-check text-sm font-bold"></div> : i}
                                 </div>
-                                {index < 5 && (
+                                {index < totalSteps - 1 && (
                                     <div className="flex-1 h-[2px] -mx-1 transition-colors duration-300 relative z-0">
                                         <div className={`absolute inset-0 ${i < step ? 'bg-green-500' : 'bg-gray-200'}`}></div>
                                     </div>
@@ -1832,21 +1894,29 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                     </div>
                     
                     <div className="flex items-center justify-center gap-2 mt-1 shrink-0">
-                        <div className={`icon-${stepTitles[step]?.icon || 'file-text'} text-[var(--primary-color)] text-xl`}></div>
-                        <h3 className="font-bold text-[var(--primary-color)] text-lg">{stepTitles[step]?.text || 'Step'}</h3>
+                        <div className={`icon-${stepTitles[stepKey]?.icon || 'file-text'} text-[var(--primary-color)] text-xl`}></div>
+                        <h3 className="font-bold text-[var(--primary-color)] text-lg">{stepTitles[stepKey]?.text || 'Step'}</h3>
                     </div>
                 </div>
 
                 {/* Body */}
-                <div className="flex-1 overflow-y-visible px-6 pb-6 pt-4 relative z-10">
-                    {step === 1 && (
+                <div className={`flex-1 ${stepKey === 'title' ? 'overflow-y-auto' : 'overflow-y-visible'} px-6 pb-6 pt-4 relative z-10`}>
+                    {stepKey === 'type' && (
                         <div className="space-y-4 animate-fade-in-up">
+                            {/* Field Report - not open for orders until 1st August 2027 */}
                             <div 
-                                onClick={() => setFormData({...formData, reportType: 'Field Report'})}
-                                className={`border-2 rounded-xl p-4 cursor-pointer flex items-center justify-between transition-all ${formData.reportType === 'Field Report' ? 'border-[var(--primary-color)] bg-blue-50' : 'border-gray-200 hover:border-blue-200'}`}
+                                onClick={() => {
+                                    if (FIELD_REPORT_ENABLED) {
+                                        setFormData({...formData, reportType: 'Field Report'});
+                                        return;
+                                    }
+                                    setShowFieldMsg(true);
+                                    setTimeout(() => setShowFieldMsg(false), 3000);
+                                }}
+                                className={`border-2 rounded-xl p-4 cursor-pointer flex items-center justify-between transition-all relative overflow-hidden ${FIELD_REPORT_ENABLED && formData.reportType === 'Field Report' ? 'border-[var(--primary-color)] bg-blue-50' : 'border-gray-200 hover:border-blue-200'}`}
                             >
                                 <div className="flex items-center gap-3 overflow-hidden pr-2">
-                                    <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center ${formData.reportType === 'Field Report' ? 'bg-[var(--primary-color)] text-white' : 'bg-gray-100 text-gray-500'}`}>
+                                    <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center ${FIELD_REPORT_ENABLED && formData.reportType === 'Field Report' ? 'bg-[var(--primary-color)] text-white' : 'bg-gray-100 text-gray-500'}`}>
                                         <div className="icon-file-text text-xl"></div>
                                     </div>
                                     <div className="min-w-0">
@@ -1855,17 +1925,21 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                     </div>
                                 </div>
                                 <span className="shrink-0 bg-white shadow-sm border border-gray-100 text-[var(--primary-color)] text-xs font-bold px-2 py-1 rounded">TZS 15,000</span>
+
+                                {showFieldMsg && (
+                                    <div className="absolute inset-0 bg-black/80 flex items-center justify-center p-4 text-center animate-fade-in">
+                                        <span className="text-white text-xs font-semibold">You will be able to place Field Reports Orders from 1st August 2027. Stay tuned!</span>
+                                    </div>
+                                )}
                             </div>
 
+                            {/* Research Report - open for orders (no price label here; the price depends on the Title step) */}
                             <div 
-                                onClick={() => {
-                                    setShowResearchMsg(true);
-                                    setTimeout(() => setShowResearchMsg(false), 3000);
-                                }}
-                                className="border-2 rounded-xl p-4 cursor-pointer flex items-center justify-between border-gray-200 hover:border-blue-200 transition-all relative overflow-hidden"
+                                onClick={() => setFormData({...formData, reportType: 'Research Report'})}
+                                className={`border-2 rounded-xl p-4 cursor-pointer flex items-center justify-between transition-all ${isResearch ? 'border-[var(--primary-color)] bg-blue-50' : 'border-gray-200 hover:border-blue-200'}`}
                             >
                                 <div className="flex items-center gap-3 overflow-hidden pr-2">
-                                    <div className="w-10 h-10 shrink-0 rounded-full flex items-center justify-center bg-gray-100 text-gray-500">
+                                    <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center ${isResearch ? 'bg-[var(--primary-color)] text-white' : 'bg-gray-100 text-gray-500'}`}>
                                         <div className="icon-book-open text-xl"></div>
                                     </div>
                                     <div className="min-w-0">
@@ -1873,18 +1947,11 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                         <p className="text-xs text-gray-500 truncate">Academic Level Research</p>
                                     </div>
                                 </div>
-                                <span className="shrink-0 bg-white shadow-sm border border-gray-100 text-[var(--primary-color)] text-xs font-bold px-2 py-1 rounded">TZS 25,000</span>
-                                
-                                {showResearchMsg && (
-                                    <div className="absolute inset-0 bg-black/80 flex items-center justify-center p-4 text-center animate-fade-in">
-                                        <span className="text-white text-xs font-semibold">You will be able to place Research Reports Orders from 1st November 2026. Stay tuned!</span>
-                                    </div>
-                                )}
                             </div>
                         </div>
                     )}
 
-                    {step === 2 && (
+                    {stepKey === 'org' && (
                         <div className={`space-y-5 animate-fade-in-up transition-all duration-300 ${openDropdown === 'zone' ? 'pb-40' : ''}`}>
                             <div className="relative">
                                 <label className="form-label flex items-center">
@@ -1914,7 +1981,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                         </div>
                     )}
 
-                    {step === 3 && (
+                    {stepKey === 'location' && (
                         <div className={`space-y-5 animate-fade-in-up transition-all duration-300 ${openDropdown === 'region' || openDropdown === 'district' ? 'pb-48' : ''}`}>
                             <div className="relative z-50">
                                 <label className="form-label">Region</label>
@@ -1943,7 +2010,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                         </div>
                     )}
 
-                    {step === 4 && (
+                    {stepKey === 'dates' && (
                         <div className="space-y-5 animate-fade-in-up">
                             <div>
                                 <label className="form-label">Start Date</label>
@@ -2012,7 +2079,79 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                         </div>
                     )}
 
-                    {step === 5 && (
+                    {stepKey === 'title' && (
+                        <div className="space-y-4 animate-fade-in-up">
+                            {[
+                                { value: 'HAVE', label: 'I Have My Title', sub: 'I already know my research title', price: RESEARCH_PRICE_HAVE_TITLE, icon: 'file-check' },
+                                { value: 'NONE', label: "I Don't Have My Title", sub: 'Help me with a research title', price: RESEARCH_PRICE_NO_TITLE, icon: 'lightbulb' }
+                            ].map(opt => {
+                                const selected = formData.titleOption === opt.value;
+                                return (
+                                    <div 
+                                        key={opt.value}
+                                        onClick={() => {
+                                            if (opt.value === 'HAVE') {
+                                                // tapping it again un-selects it, which hides the Title field
+                                                setFormData({...formData, titleOption: selected ? '' : 'HAVE'});
+                                            } else {
+                                                setFormData({...formData, titleOption: 'NONE'});
+                                            }
+                                        }}
+                                        className={`border-2 rounded-xl p-4 cursor-pointer flex items-center justify-between transition-all ${selected ? 'border-[var(--primary-color)] bg-blue-50' : 'border-gray-200 hover:border-blue-200'}`}
+                                    >
+                                        <div className="flex items-center gap-3 overflow-hidden pr-2">
+                                            <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center ${selected ? 'bg-[var(--primary-color)] text-white' : 'bg-gray-100 text-gray-500'}`}>
+                                                <div className={`icon-${opt.icon} text-xl`}></div>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <h4 className="font-bold text-gray-900 text-sm truncate">{opt.label}</h4>
+                                                <p className="text-xs text-gray-500 truncate">{opt.sub}</p>
+                                            </div>
+                                        </div>
+                                        <span className="shrink-0 bg-white shadow-sm border border-gray-100 text-[var(--primary-color)] text-xs font-bold px-2 py-1 rounded">{formatTZS(opt.price)}</span>
+                                    </div>
+                                );
+                            })}
+
+                            {formData.titleOption === 'HAVE' && (
+                                <div className="animate-fade-in-up">
+                                    <label className="form-label">Title</label>
+                                    <textarea
+                                        ref={titleRef}
+                                        autoFocus
+                                        rows={2}
+                                        autoCapitalize="characters"
+                                        autoCorrect="off"
+                                        spellCheck={false}
+                                        placeholder="TYPE YOUR RESEARCH TITLE IN CAPITAL LETTERS"
+                                        value={formData.researchTitle}
+                                        onChange={(e) => setFormData({...formData, researchTitle: formatResearchTitle(e.target.value)})}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                                        style={{ overflow: 'hidden', resize: 'none' }}
+                                        className={`input-field w-full font-bold tracking-wide leading-snug ${countWords(formData.researchTitle) >= MIN_TITLE_WORDS ? '!border-green-500' : ''}`}
+                                    />
+                                    <p className={`text-[10px] mt-1 ml-1 font-medium ${countWords(formData.researchTitle) >= MIN_TITLE_WORDS ? 'text-green-600' : 'text-gray-400'}`}>
+                                        {Math.min(countWords(formData.researchTitle), MIN_TITLE_WORDS)}/{MIN_TITLE_WORDS} words minimum
+                                    </p>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {stepKey === 'supervisor' && (
+                        <div className="space-y-5 animate-fade-in-up">
+                            <ValidatedInput 
+                                label="Supervisor's Name"
+                                placeholder="E.G. DR. JOHN M. KIMARO"
+                                value={formData.supervisorName}
+                                onChange={(e) => setFormData({...formData, supervisorName: formatSupervisorName(e.target.value)})}
+                                validate={v => countWords(v) < MIN_SUPERVISOR_WORDS ? "At least two names are required" : null}
+                            />
+                            <p className="text-[10px] text-gray-400 text-center">Capital letters, full stops (.) and dashes (-) only.</p>
+                        </div>
+                    )}
+
+                    {stepKey === 'payment' && (
                         <div className="space-y-5 animate-fade-in-up">
                             <ValidatedInput 
                                 label="Namba ya Kufanyia Malipo" 
@@ -2047,25 +2186,48 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                         </div>
                     )}
 
-                    {step === 6 && (
+                    {stepKey === 'confirm' && (
                         <div className="animate-fade-in-up h-full flex flex-col">
                             <div className="bg-gray-50 rounded-xl p-4 space-y-3 flex-1 overflow-y-auto text-sm border border-gray-100">
                                 <div className="flex justify-between border-b border-gray-200 pb-2">
                                     <span className="text-gray-500">Type</span>
                                     <span className="font-bold text-[var(--primary-color)]">{formData.reportType}</span>
                                 </div>
-                                <div className="flex justify-between border-b border-gray-200 pb-2 gap-4">
-                                    <span className="text-gray-500">Org</span>
-                                    <span className="font-medium text-gray-900 text-right">{formData.organizationName}</span>
-                                </div>
-                                <div className="flex justify-between border-b border-gray-200 pb-2">
-                                    <span className="text-gray-500">Location</span>
-                                    <span className="font-medium text-gray-900 text-right">{formData.region}, {formData.district}</span>
-                                </div>
-                                <div className="flex justify-between border-b border-gray-200 pb-2">
-                                    <span className="text-gray-500">Dates</span>
-                                    <span className="font-medium text-gray-900">{formatDateUK(formData.startDate)} to {formatDateUK(formData.endDate)}</span>
-                                </div>
+                                {isResearch ? (
+                                    <>
+                                        <div className="flex justify-between border-b border-gray-200 pb-2 gap-4">
+                                            <span className="text-gray-500 shrink-0">Title</span>
+                                            {formData.titleOption === 'HAVE' ? (
+                                                <span className="font-medium text-gray-900 text-right break-words min-w-0">{formData.researchTitle.trim()}</span>
+                                            ) : (
+                                                <span className="font-bold text-blue-600 text-right">NO TITLE</span>
+                                            )}
+                                        </div>
+                                        <div className="flex justify-between border-b border-gray-200 pb-2 gap-4">
+                                            <span className="text-gray-500 shrink-0">Supervisor</span>
+                                            <span className="font-medium text-gray-900 text-right break-words min-w-0">{formData.supervisorName.trim()}</span>
+                                        </div>
+                                        <div className="flex justify-between border-b border-gray-200 pb-2">
+                                            <span className="text-gray-500">Amount</span>
+                                            <span className="font-bold text-green-700">{formatTZS(researchAmount)}</span>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <>
+                                        <div className="flex justify-between border-b border-gray-200 pb-2 gap-4">
+                                            <span className="text-gray-500">Org</span>
+                                            <span className="font-medium text-gray-900 text-right">{formData.organizationName}</span>
+                                        </div>
+                                        <div className="flex justify-between border-b border-gray-200 pb-2">
+                                            <span className="text-gray-500">Location</span>
+                                            <span className="font-medium text-gray-900 text-right">{formData.region}, {formData.district}</span>
+                                        </div>
+                                        <div className="flex justify-between border-b border-gray-200 pb-2">
+                                            <span className="text-gray-500">Dates</span>
+                                            <span className="font-medium text-gray-900">{formatDateUK(formData.startDate)} to {formatDateUK(formData.endDate)}</span>
+                                        </div>
+                                    </>
+                                )}
                                 <div className="flex justify-between border-b border-gray-200 pb-2">
                                     <span className="text-gray-500">Pay Phone</span>
                                     <span className="font-medium text-gray-900">{formData.paymentPhone}</span>
@@ -2086,7 +2248,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                             BACK
                         </button>
                     )}
-                    {step < 6 ? (
+                    {step < totalSteps ? (
                         <button onClick={handleNext} disabled={!isStepValid()} className={`btn-primary shadow-md py-2 ${step > 1 ? 'w-2/3' : 'w-full'}`}>
                             NEXT
                         </button>

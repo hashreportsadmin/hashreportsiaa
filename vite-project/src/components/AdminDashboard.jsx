@@ -2,7 +2,8 @@ import React from 'react';
 import Chart from 'chart.js/auto';
 import { Popup } from './SharedUI';
 import { Welcome } from './Welcome';
-import { calculateOrderProgress, dbCreateObject, dbDeleteObject, dbDeleteUploadedImage, dbListObjects, dbUpdateObject, dbUploadFile, dbUploadImage } from '../utils/db';
+import { calculateOrderProgress, dbCreateObject, dbDeleteObject, dbDeleteUploadedImage, dbListObjects, dbUpdateObject, dbUploadFile, dbUploadImage, researchStepsData, RESEARCH_TITLE_STEP, RESEARCH_SUPERVISOR_STEP, isResearchSubDone, isResearchSettled, parseOrderProgress } from '../utils/db';
+import { makeOrderNumber, orderNumberSeq, normalizeOrderNumber, isResearchOrder, formatTZS, getOrderAmount, decodeEntities, formatResearchTitle } from '../utils/formatters';
 
 // --- Admin panel permanent cache ------------------------------------------
 // Every collection the admin panel uses is cached in localStorage. That
@@ -19,6 +20,7 @@ const ADMIN_CACHE_KEYS = {
     users: 'admin_cache_users',
     passwordRequests: 'admin_cache_password_requests',
     fieldOrders: 'admin_cache_field_orders',
+    researchOrders: 'admin_cache_research_orders',
     logbooks: 'admin_cache_logbooks'
 };
 
@@ -58,6 +60,10 @@ const useCachedState = (cacheKey, initialValue) => {
 };
 
 const getAdminStepIcon = (title) => {
+    if(title === 'Research Title') return 'heading';
+    if(title === 'My Supervisor') return 'user-check';
+    if(title === 'Certification') return 'badge-check';
+    if(title === 'Abstract') return 'file-text';
     if(title.includes('Logbook')) return 'book';
     if(title.includes('Supervisors')) return 'users';
     if(title.includes('Cover Page')) return 'image';
@@ -170,6 +176,22 @@ const AdminDashboard = ({ onLogout }) => {
     });
     const [passwordRequests, setPasswordRequests] = useCachedState(ADMIN_CACHE_KEYS.passwordRequests, []);
     const [fieldOrders, setFieldOrders] = useCachedState(ADMIN_CACHE_KEYS.fieldOrders, []);
+    // Research Report orders live in the same Supabase table as Field Report
+    // orders (told apart by reportType) but are kept in their own list so
+    // none of the Field Report tabs, counts or charts are affected by them.
+    const [researchOrders, setResearchOrders] = useCachedState(ADMIN_CACHE_KEYS.researchOrders, []);
+    const [selectedResearchOrderForDetails, setSelectedResearchOrderForDetails] = React.useState(null);
+    const [editingTitleOrder, setEditingTitleOrder] = React.useState(null);
+    const [editTitleValue, setEditTitleValue] = React.useState('');
+    const [isSavingTitle, setIsSavingTitle] = React.useState(false);
+    const editTitleRef = React.useRef(null);
+    // Pending / Settled / Cancelled orders and the tracking popup work on
+    // Field Report and Research Report orders alike.
+    const allOrders = [...fieldOrders, ...researchOrders];
+    const applyOrderData = (orderId, objectData) => {
+        setFieldOrders(prev => prev.map(o => o.objectId === orderId ? { ...o, objectData } : o));
+        setResearchOrders(prev => prev.map(o => o.objectId === orderId ? { ...o, objectData } : o));
+    };
     const [logbooks, setLogbooks] = useCachedState(ADMIN_CACHE_KEYS.logbooks, []);
     const [showPopup, setShowPopup] = React.useState(false);
     const [userToDelete, setUserToDelete] = React.useState(null);
@@ -231,7 +253,7 @@ const AdminDashboard = ({ onLogout }) => {
         if (adminAuthority === 'Chief Executive Officer') return true;
 
         if (adminAuthority === 'Report Writer') {
-            const allowedContexts = ['pending_orders', 'settled_orders', 'logbooks', 'viewing'];
+            const allowedContexts = ['pending_orders', 'settled_orders', 'logbooks', 'viewing', 'edit_research_title'];
             if (allowedContexts.includes(actionContext)) return true;
             setAuthPopupMsg("This action is not authorized to Report Writers. Contact your CEO incase of emergencies.");
             return false;
@@ -262,7 +284,7 @@ const AdminDashboard = ({ onLogout }) => {
     const activityChartRef = React.useRef(null);
     const activityInstanceRef = React.useRef(null);
 
-    const navItems = ['Dashboard', 'Registered Users', 'Deleted Users', 'Password Requests', 'Field Report Orders', 'Logbooks', 'Supervisors', 'Pending Orders', 'Settled Orders', 'Cancelled Orders'];
+    const navItems = ['Dashboard', 'Registered Users', 'Deleted Users', 'Password Requests', 'Field Report Orders', 'Research Report Orders', 'Logbooks', 'Supervisors', 'Pending Orders', 'Settled Orders', 'Cancelled Orders'];
 
     const loadData = async () => {
         try {
@@ -277,10 +299,13 @@ const AdminDashboard = ({ onLogout }) => {
             setPasswordRequests(prev => JSON.stringify(prev) !== JSON.stringify(sortedReqs) ? sortedReqs : prev);
 
             const ordersRes = await dbListObjects('field_report_order', 1000, false);
-            const sortedOrders = sortByDateDesc(ordersRes.items);
+            const sortedAll = sortByDateDesc(ordersRes.items);
+            const sortedOrders = sortedAll.filter(o => !isResearchOrder(o.objectData));
+            const sortedResearch = sortedAll.filter(o => isResearchOrder(o.objectData));
             setFieldOrders(prev => JSON.stringify(prev) !== JSON.stringify(sortedOrders) ? sortedOrders : prev);
+            setResearchOrders(prev => JSON.stringify(prev) !== JSON.stringify(sortedResearch) ? sortedResearch : prev);
             
-            const paid = ordersRes.items.filter(o => o.objectData.status === 'PAID').sort((a,b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+            const paid = ordersRes.items.filter(o => !isResearchOrder(o.objectData) && o.objectData.status === 'PAID').sort((a,b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
             setAllPaidOrders(prev => JSON.stringify(prev) !== JSON.stringify(paid) ? paid : prev);
 
             const logsRes = await dbListObjects('logbook', 1000, false);
@@ -302,10 +327,10 @@ const AdminDashboard = ({ onLogout }) => {
     const getOrderNumber = (order) => {
         // Fast path: the number is already permanently stored on the row -
         // no need to know about any other order on the platform at all.
-        if (order.objectData.orderNumber) return order.objectData.orderNumber;
+        if (order.objectData.orderNumber) return normalizeOrderNumber(order.objectData.orderNumber, isResearchOrder(order.objectData));
         if (order.objectData.status === 'PAID') {
             const index = allPaidOrders.findIndex(o => o.objectId === order.objectId);
-            if (index !== -1) return `HR0801-${String(index + 1).padStart(2, '0')}`;
+            if (index !== -1) return makeOrderNumber(false, index + 1);
         }
         return `Order #${order.objectId.substring(order.objectId.length - 6).toUpperCase()}`;
     };
@@ -329,7 +354,7 @@ const AdminDashboard = ({ onLogout }) => {
             for (let i = 0; i < allPaidOrders.length; i++) {
                 const o = allPaidOrders[i];
                 if (o.objectData.orderNumber) continue;
-                const orderNumber = `HR0801-${String(i + 1).padStart(2, '0')}`;
+                const orderNumber = makeOrderNumber(false, i + 1);
                 try {
                     await dbUpdateObject('field_report_order', o.objectId, { ...o.objectData, orderNumber });
                     setFieldOrders(prev => prev.map(fo =>
@@ -341,6 +366,33 @@ const AdminDashboard = ({ onLogout }) => {
             }
         })();
     }, [fieldOrders, allPaidOrders]);
+
+    // One-time migration: orders numbered in the old format ("HR0801-05",
+    // "RR-03") are rewritten to HR0801-FR05 / HR0801-RR03, keeping the same
+    // running number, so existing paid orders match the new format too.
+    const numberMigrationDoneRef = React.useRef(false);
+    React.useEffect(() => {
+        if (numberMigrationDoneRef.current) return;
+        if (fieldOrders.length === 0 && researchOrders.length === 0) return;
+        numberMigrationDoneRef.current = true;
+        const toFix = [
+            ...fieldOrders.map(o => ({ o, research: false })),
+            ...researchOrders.map(o => ({ o, research: true }))
+        ].filter(({ o, research }) => o.objectData.orderNumber && normalizeOrderNumber(o.objectData.orderNumber, research) !== o.objectData.orderNumber);
+        if (toFix.length === 0) return;
+        (async () => {
+            for (const { o, research } of toFix) {
+                const orderNumber = normalizeOrderNumber(o.objectData.orderNumber, research);
+                try {
+                    await dbUpdateObject('field_report_order', o.objectId, { ...o.objectData, orderNumber });
+                    applyOrderData(o.objectId, { ...o.objectData, orderNumber });
+                } catch (e) {
+                    console.error('Failed to migrate order number for', o.objectId, e);
+                }
+            }
+        })();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [fieldOrders, researchOrders]);
 
     React.useEffect(() => {
         let isMounted = true;
@@ -656,8 +708,11 @@ const AdminDashboard = ({ onLogout }) => {
         }
     };
 
-    const getOrdersWithUserDetails = (filterFn) => {
-        return fieldOrders.filter(filterFn).filter(order => {
+    const getOrdersWithUserDetails = (filterFn, includeResearch = false) => {
+        const source = includeResearch
+            ? [...fieldOrders, ...researchOrders].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+            : fieldOrders;
+        return source.filter(filterFn).filter(order => {
             const u = users.find(user => user.objectData.regNumber === order.objectData.regNumber);
             return u && !u.objectData.deleted;
         }).map(order => {
@@ -745,10 +800,10 @@ const AdminDashboard = ({ onLogout }) => {
                 const existingNumbers = fieldOrders
                     .map(o => o.objectData.orderNumber)
                     .filter(Boolean)
-                    .map(n => parseInt(String(n).split('-')[1], 10))
+                    .map(n => orderNumberSeq(n))
                     .filter(n => !isNaN(n));
                 const nextNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) + 1 : 1;
-                updatedData.orderNumber = `HR0801-${String(nextNumber).padStart(2, '0')}`;
+                updatedData.orderNumber = makeOrderNumber(false, nextNumber);
             }
 
             await dbUpdateObject('field_report_order', order.objectId, updatedData);
@@ -771,34 +826,155 @@ const AdminDashboard = ({ onLogout }) => {
         }
     };
 
+    // ---- Research Report Orders -------------------------------------
+    const getResearchOrdersWithUserDetails = (filterFn) => {
+        return researchOrders.filter(filterFn).filter(order => {
+            const u = users.find(user => user.objectData.regNumber === order.objectData.regNumber);
+            return u && !u.objectData.deleted;
+        }).map(order => {
+            const u = users.find(user => user.objectData.regNumber === order.objectData.regNumber);
+            return { ...order, userDetails: u };
+        });
+    };
+
+    const getResearchOrderTitle = (order) => decodeEntities(order.objectData.researchTitle || '').trim();
+
+    const handleToggleResearchStatus = async (order) => {
+        if (!checkAuth('toggle_paid')) return;
+        const newStatus = order.objectData.status === 'UNPAID' ? 'PAID' : 'UNPAID';
+        try {
+            const updatedData = { ...order.objectData, status: newStatus };
+            // Research orders get their own permanent number series (HR0801-RR01, HR0801-RR02...)
+            if (newStatus === 'PAID' && !order.objectData.orderNumber) {
+                const existing = researchOrders
+                    .map(o => o.objectData.orderNumber)
+                    .filter(Boolean)
+                    .map(n => orderNumberSeq(n))
+                    .filter(n => !isNaN(n));
+                const next = existing.length > 0 ? Math.max(...existing) + 1 : 1;
+                updatedData.orderNumber = makeOrderNumber(true, next);
+            }
+            await dbUpdateObject('field_report_order', order.objectId, updatedData);
+            if (newStatus === 'PAID') {
+                await dbCreateObject('notification', {
+                    regNumber: order.objectData.regNumber,
+                    title: 'Payment Confirmed',
+                    message: `Your ${formatTZS(order.objectData.amount || getOrderAmount(order.objectData))} payment for Research Report Order has been confirmed. Your Report will now start to be written.`,
+                    isRead: false,
+                    icon: 'badge-check'
+                });
+            }
+            setResearchOrders(prev => prev.map(o => o.objectId === order.objectId ? { ...o, objectData: updatedData } : o));
+            setSelectedResearchOrderForDetails(prev => prev && prev.objectId === order.objectId ? { ...prev, objectData: updatedData } : prev);
+        } catch (e) {
+            console.error('Failed to update research order status', e);
+        }
+    };
+
+    const handleDeleteResearchOrder = (orderId) => {
+        if (!checkAuth('delete_order')) return;
+        setConfirmDialog({
+            title: "Delete Order",
+            message: "Are you sure you want to delete this order?",
+            icon: "🗑️",
+            onConfirm: async () => {
+                try {
+                    await dbDeleteObject('field_report_order', orderId);
+                    setResearchOrders(prev => prev.filter(o => o.objectId !== orderId));
+                    setSelectedResearchOrderForDetails(prev => prev && prev.objectId === orderId ? null : prev);
+                } catch (e) {
+                    console.error('Failed to delete research order', e);
+                } finally {
+                    setConfirmDialog(null);
+                }
+            }
+        });
+    };
+
+    const openEditResearchTitle = (order) => {
+        if (!checkAuth('edit_research_title')) return;
+        setEditTitleValue(getResearchOrderTitle(order));
+        setEditingTitleOrder(order);
+    };
+
+    const handleSaveResearchTitle = async () => {
+        if (!editingTitleOrder || isSavingTitle) return;
+        const newTitle = editTitleValue.trim();
+        setIsSavingTitle(true);
+        try {
+            const hadTitle = !!getResearchOrderTitle(editingTitleOrder);
+            const updatedData = { ...editingTitleOrder.objectData, researchTitle: newTitle };
+            // A title is part of the report's checklist, so adding one can be
+            // what finally completes (settles) the order.
+            const nowSettled = isResearchSettled(updatedData, parseOrderProgress(updatedData));
+            if (nowSettled !== !!updatedData.settled) {
+                updatedData.settled = nowSettled;
+                if (!nowSettled && updatedData.reportPdfUrl) {
+                    dbDeleteUploadedImage(updatedData.reportPdfUrl);
+                    updatedData.reportPdfUrl = null;
+                }
+            }
+            await dbUpdateObject('field_report_order', editingTitleOrder.objectId, updatedData);
+            await dbCreateObject('notification', {
+                regNumber: editingTitleOrder.objectData.regNumber,
+                title: hadTitle ? 'Research Title Updated' : 'Research Title Added',
+                message: hadTitle ? 'Your research title has been updated.' : 'Your research title has been added to your Research Report.',
+                isRead: false,
+                icon: 'pen-line'
+            });
+            if (nowSettled && !editingTitleOrder.objectData.settled) {
+                await dbCreateObject('notification', {
+                    regNumber: editingTitleOrder.objectData.regNumber,
+                    title: 'Order Completed',
+                    message: 'Great news! Your Research Report is fully completed and ready for download.',
+                    isRead: false,
+                    icon: 'circle-check'
+                });
+            }
+            // Re-read what actually got saved (the database escapes some characters).
+            setResearchOrders(prev => prev.map(o => o.objectId === editingTitleOrder.objectId ? { ...o, objectData: updatedData } : o));
+            setSelectedResearchOrderForDetails(prev => prev && prev.objectId === editingTitleOrder.objectId ? { ...prev, objectData: updatedData } : prev);
+            setEditingTitleOrder(null);
+        } catch (e) {
+            console.error('Failed to save research title', e);
+            setInfoDialog({ title: 'Save Failed', message: 'The new title could not be saved. Please try again.', icon: '⚠️' });
+        } finally {
+            setIsSavingTitle(false);
+        }
+    };
+
+    // Grow the edit box so the whole title is always visible.
+    React.useLayoutEffect(() => {
+        const el = editTitleRef.current;
+        if (el) {
+            el.style.height = 'auto';
+            el.style.height = el.scrollHeight + 'px';
+        }
+    }, [editTitleValue, editingTitleOrder]);
+
     const handleRestoreOrder = (order) => {
         if (!checkAuth('restore_order')) return;
         setConfirmDialog({
             title: "Restore Order",
-            message: "Are you sure you want to restore this order? This will start the order afresh and delete all logbooks.",
+            message: "Are you sure you want to restore this order? It will return exactly as it was, with all its progress, logbooks and report kept.",
             icon: "🔄",
             onConfirm: async () => {
                 try {
-                    const orderLogbooks = logbooks.filter(l => l.objectData.orderId === order.objectId);
-                    for (const log of orderLogbooks) {
-                        await dbDeleteObject('logbook', log.objectId);
-                    }
-                    setLogbooks(logbooks.filter(l => l.objectData.orderId !== order.objectId));
-
-                    if (order.objectData.reportPdfUrl) {
-                        dbDeleteUploadedImage(order.objectData.reportPdfUrl);
-                    }
-
-                    const newObjectData = {
-                        ...order.objectData,
-                        status: 'UNPAID',
-                        progress: '{}',
-                        settled: false,
-                        isUploading: false,
-                        reportPdfUrl: null
-                    };
+                    // Nothing is deleted or reset: logbooks, progress ticks,
+                    // supervisors, the uploaded report and every other field
+                    // stay as they were. Only the CANCELLED status changes.
+                    // The status it had before cancelling is used when known;
+                    // for orders cancelled earlier (before that was recorded)
+                    // an order number means it had been paid, otherwise it was
+                    // still unpaid.
+                    const od = order.objectData;
+                    const restoredStatus = od.statusBeforeCancel && od.statusBeforeCancel !== 'CANCELLED'
+                        ? od.statusBeforeCancel
+                        : (od.orderNumber ? 'PAID' : 'UNPAID');
+                    const { statusBeforeCancel, ...rest } = od;
+                    const newObjectData = { ...rest, status: restoredStatus };
                     await dbUpdateObject('field_report_order', order.objectId, newObjectData);
-                    setFieldOrders(fieldOrders.map(o => o.objectId === order.objectId ? { ...o, objectData: newObjectData } : o));
+                    applyOrderData(order.objectId, newObjectData);
                 } catch (e) {
                     console.error("Failed to restore order", e);
                 } finally {
@@ -832,7 +1008,7 @@ const AdminDashboard = ({ onLogout }) => {
     };
 
     const isIAAOrderId = (orderId) => {
-        const o = fieldOrders.find(x => x.objectId === orderId);
+        const o = allOrders.find(x => x.objectId === orderId);
         const u = o ? users.find(usr => usr.objectData.regNumber === o.objectData.regNumber) : null;
         return u?.objectData?.university === "Institute of Accountancy Arusha";
     };
@@ -853,7 +1029,7 @@ const AdminDashboard = ({ onLogout }) => {
     // that old "Week N" key too - see findLogbookForOrder - so students
     // who uploaded before the rename don't lose what they uploaded.
     const getLogbookSubSteps = (orderId) => {
-        const o = fieldOrders.find(x => x.objectId === orderId);
+        const o = allOrders.find(x => x.objectId === orderId);
         const extraCount = Array.isArray(o?.objectData?.extraWeeks) ? o.objectData.extraWeeks.length : 0;
         const isIAAOrder = isIAAOrderId(orderId);
         const base = isIAAOrder
@@ -873,7 +1049,9 @@ const AdminDashboard = ({ onLogout }) => {
         const legacy = legacyLogbookLabel(label, isIAAOrderId(orderId));
         return legacy ? logbooks.find(l => l.objectData.orderId === orderId && l.objectData.week === legacy) : null;
     };
+    const isResearchOrderId = (orderId) => researchOrders.some(o => o.objectId === orderId);
     const getStepsForOrder = (orderId) => {
+        if (isResearchOrderId(orderId)) return researchStepsData;
         const isIAAOrder = isIAAOrderId(orderId);
         const base = isIAAOrder ? iaaAdminDashboardStepsData : adminDashboardStepsData;
         return base.map(step =>
@@ -902,6 +1080,8 @@ const AdminDashboard = ({ onLogout }) => {
     };
 
     const checkIsSettled = (prog, currentOrderId) => {
+        const researchOrder = researchOrders.find(o => o.objectId === currentOrderId);
+        if (researchOrder) return isResearchSettled(researchOrder.objectData, prog);
         const currentLogbooks = logbooks.filter(l => l.objectData.orderId === currentOrderId);
         for (let step of getStepsForOrder(currentOrderId)) {
             if (step.title === "Uploading Your Complete Report") continue;
@@ -945,7 +1125,7 @@ const AdminDashboard = ({ onLogout }) => {
                 await dbCreateObject('notification', {
                     regNumber: order.objectData.regNumber,
                     title: 'Order Completed',
-                    message: `Great news! Your report for ${order.objectData.organizationName} is fully completed and ready for download.`,
+                    message: order.objectData.reportType === 'Research Report' ? 'Great news! Your Research Report is fully completed and ready for download.' : `Great news! Your report for ${order.objectData.organizationName} is fully completed and ready for download.`,
                     isRead: false,
                     icon: 'circle-check'
                 });
@@ -953,14 +1133,14 @@ const AdminDashboard = ({ onLogout }) => {
                 await dbCreateObject('notification', {
                     regNumber: order.objectData.regNumber,
                     title: 'Task Completed',
-                    message: `Your ${subStep} is completed in ${stepTitle}.`,
+                    message: order.objectData.reportType === 'Research Report' ? (subStep === stepTitle ? `Your ${subStep} is completed.` : `Your ${subStep} is completed in ${stepTitle}.`) : `Your ${subStep} is completed in ${stepTitle}.`,
                     isRead: false,
                     icon: getAdminStepIcon(stepTitle)
                 });
             }
             
             const updatedOrder = { ...order, objectData: newObjectData };
-            setFieldOrders(fieldOrders.map(o => o.objectId === order.objectId ? updatedOrder : o));
+            applyOrderData(order.objectId, updatedOrder.objectData);
             if (trackingOrder && trackingOrder.objectId === order.objectId) {
                 if (isSettled && !order.objectData.settled) {
                     setTrackingOrder(null);
@@ -1011,7 +1191,7 @@ const AdminDashboard = ({ onLogout }) => {
             const file = e.target.files[0];
             if (file) {
                 const updatedOrderData = { ...order.objectData, isUploading: true };
-                setFieldOrders(fieldOrders.map(o => o.objectId === order.objectId ? { ...o, objectData: updatedOrderData } : o));
+                applyOrderData(order.objectId, updatedOrderData);
                 
                 const reader = new FileReader();
                 reader.onload = async (ev) => {
@@ -1044,7 +1224,7 @@ const AdminDashboard = ({ onLogout }) => {
                             reportPdfUrl: reportPdfValue
                         };
                         await dbUpdateObject('field_report_order', order.objectId, finalObjectData);
-                        setFieldOrders(fieldOrders.map(o => o.objectId === order.objectId ? { ...o, objectData: finalObjectData } : o));
+                        applyOrderData(order.objectId, finalObjectData);
                     } catch(err) {
                         console.error(err);
                     }
@@ -1154,7 +1334,7 @@ const AdminDashboard = ({ onLogout }) => {
                                 setLogbooks(prev => {
                                     const nextLogs = prev.map(l => l.objectId === logbookId ? { ...l, objectData: newObj } : l);
                                     
-                                    const orderToUpdate = fieldOrders.find(o => o.objectId === log.objectData.orderId);
+                                    const orderToUpdate = allOrders.find(o => o.objectId === log.objectData.orderId);
                                     if (orderToUpdate && !orderToUpdate.objectData.settled) {
                                         let currentProg = {};
                                         try { currentProg = typeof orderToUpdate.objectData.progress === 'string' ? JSON.parse(orderToUpdate.objectData.progress.replace(/&quot;/g, '"')) : orderToUpdate.objectData.progress; } catch(e){}
@@ -1237,11 +1417,17 @@ const AdminDashboard = ({ onLogout }) => {
 
     const getStepStatus = (prog, stepTitle, subSteps, orderId) => {
         if (stepTitle === "Uploading Your Complete Report") {
-            const order = fieldOrders.find(o => o.objectId === orderId);
+            const order = allOrders.find(o => o.objectId === orderId);
             if (!order) return 'Pending';
             if (order.objectData?.settled && order.objectData?.reportPdfUrl) return 'Completed';
             if (order.objectData?.settled && !order.objectData?.reportPdfUrl) return 'In Progress';
             return 'Pending';
+        }
+
+        const researchOrder = researchOrders.find(o => o.objectId === orderId);
+        if (researchOrder) {
+            const done = subSteps.filter(sub => isResearchSubDone(researchOrder.objectData, prog, stepTitle, sub)).length;
+            return done === 0 ? 'Pending' : done === subSteps.length ? 'Completed' : 'In Progress';
         }
 
         let completedCount = 0;
@@ -1351,13 +1537,23 @@ const AdminDashboard = ({ onLogout }) => {
                                             {getOrderNumber(order)}
                                         </td>
                                     )}
-                                    <td className="px-3 py-2 max-w-[130px] truncate text-gray-700 text-[11px]" title={order.objectData.organizationName}>{order.objectData.organizationName}</td>
-                                    <td className="px-3 py-2 text-[10px] text-gray-500">{order.objectData.region}, {order.objectData.district}</td>
-                                    <td className="px-3 py-2 text-[10px] text-gray-500">{order.objectData.startDate} -<br/>{order.objectData.endDate}</td>
+                                    {order.objectData.reportType === 'Research Report' ? (
+                                        <>
+                                            <td className="px-3 py-2 text-[11px] font-bold text-[var(--primary-color)]">Research Report</td>
+                                            <td className="px-3 py-2 text-[10px] text-gray-400">-</td>
+                                            <td className="px-3 py-2 text-[10px] text-gray-400">-</td>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <td className="px-3 py-2 max-w-[130px] truncate text-gray-700 text-[11px]" title={order.objectData.organizationName}>{order.objectData.organizationName}</td>
+                                            <td className="px-3 py-2 text-[10px] text-gray-500">{order.objectData.region}, {order.objectData.district}</td>
+                                            <td className="px-3 py-2 text-[10px] text-gray-500">{order.objectData.startDate} -<br/>{order.objectData.endDate}</td>
+                                        </>
+                                    )}
                                     {actionType === null && (
                                         <td className="px-3 py-2 text-center" onClick={(e) => e.stopPropagation()}>
                                             <button
-                                                onClick={() => { if (checkAuth('pending_orders')) setDetailsPopupOrder(order); }}
+                                                onClick={() => { if (checkAuth('pending_orders')) { order.objectData.reportType === 'Research Report' ? setSelectedResearchOrderForDetails(order) : setDetailsPopupOrder(order); } }}
                                                 className="bg-blue-50 text-blue-600 hover:bg-blue-100 border border-blue-200 px-2 py-1 rounded text-[10px] font-bold transition-colors shadow-sm inline-flex items-center gap-1"
                                             >
                                                 <div className="icon-file-text text-xs"></div> DETAILS
@@ -1522,7 +1718,7 @@ const AdminDashboard = ({ onLogout }) => {
                                 {[
                                     { label: 'Total Users', val: users.filter(u => !u.objectData.deleted).length.toString(), icon: 'users', color: 'blue' },
                                     { label: 'Pending Orders', val: activeFieldOrders.filter(o => o.objectData.status === 'PAID' && !o.objectData.settled).length.toString(), icon: 'clock', color: 'orange' },
-                                    { label: 'Settled Reports', val: activeFieldOrders.filter(o => o.objectData.settled).length.toString(), icon: 'circle-check', color: 'green' },
+                                    { label: 'Settled Reports', val: activeFieldOrders.filter(o => o.objectData.settled && o.objectData.status !== 'CANCELLED').length.toString(), icon: 'circle-check', color: 'green' },
                                     { label: 'Total Revenue', val: 'TZS ' + (activeFieldOrders.filter(o => o.objectData.status === 'PAID').length * 15000).toLocaleString(), icon: 'banknote', color: 'emerald' }
                                 ].map((stat, i) => (
                                     <div key={i} className="bg-white rounded-xl shadow-sm p-4 border border-gray-100 flex flex-col hover:shadow-md transition-shadow">
@@ -1727,7 +1923,7 @@ const AdminDashboard = ({ onLogout }) => {
                                                                     onConfirm: async () => {
                                                                         try {
                                                                             const regNumber = u.objectData.regNumber;
-                                                                            const ordersToDelete = fieldOrders.filter(o => o.objectData.regNumber === regNumber);
+                                                                            const ordersToDelete = [...fieldOrders, ...researchOrders].filter(o => o.objectData.regNumber === regNumber);
                                                                             for (const o of ordersToDelete) {
                                                                                 await dbDeleteObject('field_report_order', o.objectId);
                                                                                 if (o.objectData.reportPdfUrl) dbDeleteUploadedImage(o.objectData.reportPdfUrl);
@@ -1752,6 +1948,7 @@ const AdminDashboard = ({ onLogout }) => {
                                                                             
                                                                             setUsers(users.filter(usr => usr.objectId !== u.objectId));
                                                                             setFieldOrders(fieldOrders.filter(o => o.objectData.regNumber !== regNumber));
+                                                                            setResearchOrders(researchOrders.filter(o => o.objectData.regNumber !== regNumber));
                                                                             setLogbooks(logbooks.filter(l => l.objectData.regNumber !== regNumber));
                                                                             setPasswordRequests(passwordRequests.filter(r => r.objectData.regNumber !== regNumber));
                                                                         } catch(e) { console.error(e); }
@@ -1891,6 +2088,98 @@ const AdminDashboard = ({ onLogout }) => {
                                     </div>
                                     <PaginationBar items={applySearch(getOrdersWithUserDetails(o => o.objectData.status !== 'CANCELLED'), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber, o.objectData.organizationName, o.objectData.paymentPhone, o.objectData.paymentName])} pageKey="fieldReportOrders" />
                                 </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === 'Research Report Orders' && (
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                            <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
+                                {renderSearchHeader("All Research Report Orders")}
+                                {(() => {
+                                    const researchSearchFields = o => [o.userDetails.objectData?.fullName, o.objectData.regNumber, getResearchOrderTitle(o), decodeEntities(o.objectData.supervisorName), o.objectData.paymentPhone, o.objectData.paymentName, o.objectData.orderNumber];
+                                    const filteredResearch = applySearch(getResearchOrdersWithUserDetails(o => o.objectData.status !== 'CANCELLED'), researchSearchFields);
+                                    return (
+                                <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
+                                    <div className="flex-1 overflow-auto edge-scrollbar">
+                                    <table className="w-full text-left text-sm whitespace-nowrap">
+                                        <thead className="bg-gray-100 text-gray-700 font-semibold border-b border-gray-200 uppercase text-[9px] tracking-wider">
+                                            <tr>
+                                                <th className="px-3 py-2">Profile</th>
+                                                <th className="px-3 py-2">Name</th>
+                                                <th className="px-3 py-2">Reg Number</th>
+                                                <th className="px-3 py-2">Research Title</th>
+                                                <th className="px-3 py-2">Supervisor</th>
+                                                <th className="px-3 py-2">Amount</th>
+                                                <th className="px-3 py-2">Payment Info</th>
+                                                <th className="px-3 py-2 text-center">Action</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-100">
+                                            {filteredResearch.length === 0 ? (
+                                                <tr>
+                                                    <td colSpan="8" className="px-3 py-8 text-center text-gray-500">No research report orders at the moment.</td>
+                                                </tr>
+                                            ) : (
+                                                paginate(filteredResearch, 'researchOrders').map((order) => {
+                                                    const rTitle = getResearchOrderTitle(order);
+                                                    return (
+                                                    <tr key={order.objectId} className="hover:bg-blue-50/50 transition-colors cursor-pointer" onClick={() => setSelectedResearchOrderForDetails(order)}>
+                                                        <td className="px-3 py-2">
+                                                            <div className="w-8 h-8 rounded-full overflow-hidden border border-gray-200 shadow-sm bg-gray-100">
+                                                                {order.userDetails.objectData?.photoUrl ? <img src={order.userDetails.objectData.photoUrl} alt="profile" className="w-full h-full object-cover" /> : <div className="icon-user text-gray-400 w-full h-full flex items-center justify-center"></div>}
+                                                            </div>
+                                                        </td>
+                                                        <td className="px-3 py-2 font-medium text-[11px] text-gray-900">{order.userDetails.objectData?.fullName || 'Unknown'}</td>
+                                                        <td className="px-3 py-2 font-mono text-[10px] text-gray-600">{order.objectData.regNumber}</td>
+                                                        <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                                                            <div className="flex items-center gap-2">
+                                                                {rTitle ? (
+                                                                    <span className="max-w-[220px] truncate text-gray-800 text-[11px] font-medium cursor-pointer" title={rTitle} onClick={() => setSelectedResearchOrderForDetails(order)}>{rTitle}</span>
+                                                                ) : (
+                                                                    <span className="bg-blue-50 text-blue-600 border border-blue-200 text-[10px] font-extrabold tracking-wide px-2 py-0.5 rounded cursor-pointer" onClick={() => setSelectedResearchOrderForDetails(order)}>NO TITLE</span>
+                                                                )}
+                                                                <button 
+                                                                    onClick={() => openEditResearchTitle(order)}
+                                                                    className="shrink-0 w-6 h-6 flex items-center justify-center rounded border border-gray-200 bg-white text-gray-500 hover:text-[var(--primary-color)] hover:border-[var(--primary-color)] hover:bg-blue-50 transition-colors shadow-sm"
+                                                                    title="Edit Title"
+                                                                >
+                                                                    <div className="icon-pen-line text-[12px]"></div>
+                                                                </button>
+                                                            </div>
+                                                        </td>
+                                                        <td className="px-3 py-2 max-w-[160px] truncate text-gray-700 text-[11px]" title={decodeEntities(order.objectData.supervisorName)}>{decodeEntities(order.objectData.supervisorName)}</td>
+                                                        <td className="px-3 py-2 text-[11px] font-bold text-gray-800">{formatTZS(order.objectData.amount || getOrderAmount(order.objectData))}</td>
+                                                        <td className="px-3 py-2">
+                                                            <div className="flex flex-col bg-gray-50 p-1.5 rounded border border-gray-200">
+                                                                <span className="text-[10px] font-mono font-bold text-gray-800">{order.objectData.paymentPhone}</span>
+                                                                <span className="text-[9px] text-gray-500 truncate max-w-[100px]">{order.objectData.paymentName}</span>
+                                                            </div>
+                                                        </td>
+                                                        <td className="px-3 py-2 text-center" onClick={(e) => e.stopPropagation()}>
+                                                            <div className="flex items-center justify-center gap-2">
+                                                                <button 
+                                                                    onClick={() => handleToggleResearchStatus(order)}
+                                                                    className={`text-[9px] font-bold px-2 py-1 rounded border transition-colors shadow-sm ${order.objectData.status === 'PAID' ? 'bg-green-50 text-green-700 border-green-200 hover:bg-green-100' : 'bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-100'}`}
+                                                                >
+                                                                    {order.objectData.status}
+                                                                </button>
+                                                                <button onClick={() => handleDeleteResearchOrder(order.objectId)} className="text-red-500 hover:bg-red-50 p-1 rounded border border-transparent hover:border-red-200 transition-colors" title="Delete Order">
+                                                                    <div className="icon-trash"></div>
+                                                                </button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                    );
+                                                })
+                                            )}
+                                        </tbody>
+                                    </table>
+                                    </div>
+                                    <PaginationBar items={filteredResearch} pageKey="researchOrders" />
+                                </div>
+                                    );
+                                })()}
                             </div>
                         </div>
                     )}
@@ -2074,7 +2363,7 @@ const AdminDashboard = ({ onLogout }) => {
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Pending Orders (Paid & Unsettled)")}
                                 <div className="mt-0 flex-1 min-h-0 flex flex-col">
-                                {renderOrdersTable(applySearch(getOrdersWithUserDetails(o => o.objectData.status === 'PAID' && !o.objectData.settled), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber]), null)}
+                                {renderOrdersTable(applySearch(getOrdersWithUserDetails(o => o.objectData.status === 'PAID' && !o.objectData.settled, true), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber]), null)}
                                 </div>
                             </div>
                         </div>
@@ -2085,7 +2374,7 @@ const AdminDashboard = ({ onLogout }) => {
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Settled Reports")}
                                 <div className="mt-0 flex-1 min-h-0 flex flex-col">
-                                {renderOrdersTable(applySearch(getOrdersWithUserDetails(o => o.objectData.settled === true), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber]), 'settled')}
+                                {renderOrdersTable(applySearch(getOrdersWithUserDetails(o => o.objectData.settled === true && o.objectData.status !== 'CANCELLED', true), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber]), 'settled')}
                                 </div>
                             </div>
                         </div>
@@ -2096,7 +2385,7 @@ const AdminDashboard = ({ onLogout }) => {
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Cancelled Orders")}
                                 <div className="mt-0 flex-1 min-h-0 flex flex-col">
-                                {renderOrdersTable(applySearch(getOrdersWithUserDetails(o => o.objectData.status === 'CANCELLED'), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber]), 'cancelled')}
+                                {renderOrdersTable(applySearch(getOrdersWithUserDetails(o => o.objectData.status === 'CANCELLED', true), o => [o.userDetails.objectData?.fullName, o.objectData.regNumber]), 'cancelled')}
                                 </div>
                             </div>
                         </div>
@@ -2189,7 +2478,7 @@ const AdminDashboard = ({ onLogout }) => {
                                     <h3 className="font-bold text-base md:text-xl leading-tight">{trackingOrder.objectData.reportType} Tracking</h3>
                                     <p className="text-blue-200 text-[11px] md:text-sm font-medium mt-0.5 md:mt-1">
                                         <span className="md:text-sm text-xs font-bold text-white mr-1">{trackingOrder.userDetails?.objectData?.fullName?.split(' ')[0]}</span>
-                                        {trackingOrder.objectData.regNumber} - {trackingOrder.objectData.organizationName}
+                                        {trackingOrder.objectData.regNumber} - {trackingOrder.objectData.reportType === 'Research Report' ? 'Research Report' : trackingOrder.objectData.organizationName}
                                     </p>
                                 </div>
                                 <button onClick={() => setTrackingOrder(null)} className="text-white hover:text-red-400 bg-white/10 hover:bg-white/20 p-1.5 md:p-2 rounded-full transition-colors border border-white/10">
@@ -2251,6 +2540,9 @@ const AdminDashboard = ({ onLogout }) => {
                                                                     const isLogbook = step.title === "Uploading Logbook";
                                                                     const isSupervisors = step.title === "My Supervisors";
                                                                     const isCompleteReport = step.title === "Uploading Your Complete Report";
+                                                                    const isResearchTrack = trackingOrder.objectData.reportType === 'Research Report';
+                                                                    // Research Title / Supervisor are filled in by the student (or when the title is added in the Research Report Orders tab) - nothing to tick here.
+                                                                    const isResearchAuto = isResearchTrack && (step.title === RESEARCH_TITLE_STEP || step.title === RESEARCH_SUPERVISOR_STEP);
                                                                     let isCompleted = false;
                                                                     let inProgress = false;
                                                                     if (isLogbook) {
@@ -2259,6 +2551,8 @@ const AdminDashboard = ({ onLogout }) => {
                                                                     } else if (isSupervisors) {
                                                                         if (sub === 'Internal FIELD Supervisor') isCompleted = !!trackingOrder.objectData.internalSupervisor;
                                                                         if (sub === 'External UDOM Supervisor') isCompleted = !!trackingOrder.objectData.externalSupervisor;
+                                                                    } else if (isResearchAuto) {
+                                                                        isCompleted = isResearchSubDone(trackingOrder.objectData, currentProg, step.title, sub);
                                                                     } else if (isCompleteReport) {
                                                                         isCompleted = !!trackingOrder.objectData.reportPdfUrl;
                                                                         inProgress = trackingOrder.objectData.settled && !isCompleted;
@@ -2269,9 +2563,9 @@ const AdminDashboard = ({ onLogout }) => {
                                                                     return (
                                                                         <div key={sIndex} className="flex items-center justify-between bg-white p-2.5 md:p-3.5 rounded-xl border border-gray-200 shadow-sm">
                                                                             <span className="text-[11px] md:text-sm font-semibold text-gray-700 pr-2">
-                                                                                {sub === 'Internal FIELD Supervisor' ? 'Internal Supervisor' : sub === 'External UDOM Supervisor' ? 'External Supervisor' : sub === 'Recommendations to UDOM' && trackingOrder.userDetails?.objectData?.university === "Institute of Accountancy Arusha" ? 'Recommendations to IAA' : sub}
+                                                                                {isResearchTrack && step.weights ? <span className="text-gray-400 font-bold text-[10px] mr-2">~{step.weights[sIndex]}%</span> : null}{sub === 'Internal FIELD Supervisor' ? 'Internal Supervisor' : sub === 'External UDOM Supervisor' ? 'External Supervisor' : sub === 'Recommendations to UDOM' && trackingOrder.userDetails?.objectData?.university === "Institute of Accountancy Arusha" ? 'Recommendations to IAA' : sub}
                                                                             </span>
-                                                                            {!isLogbook && !isSupervisors && !isCompleteReport ? (
+                                                                            {!isLogbook && !isSupervisors && !isCompleteReport && !isResearchAuto ? (
                                                                                 <button 
                                                                                     onClick={() => handleToggleSubStep(trackingOrder, step.title, sub)}
                                                                                     className={`shrink-0 relative w-10 h-5 md:w-14 md:h-7 rounded-full transition-colors duration-300 ease-in-out focus:outline-none border-2 ${isCompleted ? 'bg-green-500 border-green-500' : 'bg-gray-200 border-gray-200'}`}
@@ -2448,6 +2742,132 @@ const AdminDashboard = ({ onLogout }) => {
                         </div>
                     </div>
                 )}
+
+                {/* Research Report Order Details Modal */}
+                {selectedResearchOrderForDetails && (() => {
+                    const ro = selectedResearchOrderForDetails;
+                    const rd = ro.objectData;
+                    const rTitle = getResearchOrderTitle(ro);
+                    return (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4">
+                        <div className="bg-white w-full max-w-lg rounded-2xl flex flex-col overflow-hidden animate-fade-in-up shadow-2xl border border-gray-200 max-h-[90vh]">
+                            <div className="bg-gradient-to-r from-[var(--primary-dark)] to-[var(--primary-color)] p-6 relative shrink-0">
+                                <button onClick={() => setSelectedResearchOrderForDetails(null)} className="absolute top-4 right-4 text-white/80 hover:text-white bg-black/10 hover:bg-black/20 p-1.5 rounded-full transition-colors">
+                                    <div className="icon-x text-lg"></div>
+                                </button>
+                                <div className="flex items-center gap-4">
+                                    <div className="w-20 h-20 rounded-full border-4 border-white/20 overflow-hidden bg-white/10 shrink-0">
+                                        {ro.userDetails?.objectData?.photoUrl ? (
+                                            <img src={ro.userDetails.objectData.photoUrl} alt="profile" className="w-full h-full object-cover" />
+                                        ) : (
+                                            <div className="icon-user text-white text-3xl w-full h-full flex items-center justify-center"></div>
+                                        )}
+                                    </div>
+                                    <div className="text-white min-w-0">
+                                        <h3 className="text-xl font-bold truncate">{ro.userDetails?.objectData?.fullName || 'Unknown'}</h3>
+                                        <p className="text-blue-100 font-mono text-sm">{rd.regNumber}</p>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="p-6 bg-gray-50 flex-1 overflow-y-auto space-y-4">
+                                <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm space-y-3">
+                                    <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Order Info</h4>
+                                    <div className="flex justify-between items-start border-b border-gray-50 pb-2">
+                                        <span className="text-gray-500 text-sm shrink-0">Report Type</span>
+                                        <span className="font-semibold text-gray-900 text-sm text-right">Research Report</span>
+                                    </div>
+                                    <div className="flex justify-between items-start gap-3 border-b border-gray-50 pb-2">
+                                        <span className="text-gray-500 text-sm shrink-0 pt-1">Research Title</span>
+                                        <div className="flex items-start gap-2 justify-end max-w-[70%]">
+                                            {rTitle ? (
+                                                <span className="font-semibold text-gray-900 text-sm text-right break-words min-w-0">{rTitle}</span>
+                                            ) : (
+                                                <span className="bg-blue-50 text-blue-600 border border-blue-200 text-xs font-extrabold tracking-wide px-2 py-0.5 rounded">NO TITLE</span>
+                                            )}
+                                            <button onClick={() => openEditResearchTitle(ro)} className="shrink-0 w-6 h-6 flex items-center justify-center rounded border border-gray-200 bg-white text-gray-500 hover:text-[var(--primary-color)] hover:border-[var(--primary-color)] hover:bg-blue-50 transition-colors shadow-sm" title="Edit Title">
+                                                <div className="icon-pen-line text-[12px]"></div>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div className="flex justify-between items-start border-b border-gray-50 pb-2">
+                                        <span className="text-gray-500 text-sm shrink-0">Title Option</span>
+                                        <span className="font-semibold text-gray-900 text-sm text-right">{rd.titleOption === 'HAVE' ? "I Have My Title" : "I Don't Have My Title"}</span>
+                                    </div>
+                                    <div className="flex justify-between items-start border-b border-gray-50 pb-2">
+                                        <span className="text-gray-500 text-sm shrink-0">Supervisor</span>
+                                        <span className="font-semibold text-gray-900 text-sm text-right max-w-[65%] break-words">{decodeEntities(rd.supervisorName)}</span>
+                                    </div>
+                                    <div className="flex justify-between items-start">
+                                        <span className="text-gray-500 text-sm shrink-0">Order Date</span>
+                                        <span className="font-semibold text-gray-900 text-sm text-right">{ro.createdAt ? new Date(ro.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'}</span>
+                                    </div>
+                                </div>
+                                <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm space-y-3">
+                                    <h4 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Payment Info</h4>
+                                    <div className="flex justify-between items-center border-b border-gray-50 pb-2">
+                                        <span className="text-gray-500 text-sm">Amount</span>
+                                        <span className="font-bold text-gray-900 text-sm">{formatTZS(rd.amount || getOrderAmount(rd))}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center border-b border-gray-50 pb-2">
+                                        <span className="text-gray-500 text-sm">Phone</span>
+                                        <span className="font-mono font-semibold text-gray-900 text-sm">{rd.paymentPhone}</span>
+                                    </div>
+                                    <div className="flex justify-between items-center">
+                                        <span className="text-gray-500 text-sm">Name</span>
+                                        <span className="font-semibold text-gray-900 text-sm text-right">{rd.paymentName}</span>
+                                    </div>
+                                </div>
+                                <div className="bg-white p-4 rounded-xl border border-gray-100 shadow-sm flex justify-between items-center">
+                                    <span className="text-gray-500 text-sm">Order Status</span>
+                                    <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${rd.status === 'PAID' ? 'bg-green-50 text-green-600' : 'bg-orange-50 text-orange-600'}`}>
+                                        {rd.status === 'PAID' && rd.orderNumber ? normalizeOrderNumber(rd.orderNumber, true) : rd.status}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    );
+                })()}
+
+                {/* Edit Research Title Modal */}
+                {editingTitleOrder && (() => {
+                    const originalTitle = getResearchOrderTitle(editingTitleOrder);
+                    const hasChanged = editTitleValue.trim() !== originalTitle && editTitleValue.trim().length > 0;
+                    return (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[130] flex items-center justify-center p-4">
+                        <div className="bg-white w-full max-w-md rounded-2xl flex flex-col overflow-hidden animate-fade-in-up shadow-2xl border border-gray-200 max-h-[90vh]">
+                            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50 shrink-0">
+                                <h3 className="font-bold text-[var(--primary-color)] flex items-center gap-2"><div className="icon-pen-line"></div> Edit Research Title</h3>
+                                <button onClick={() => setEditingTitleOrder(null)} className="text-gray-400 hover:text-gray-600"><div className="icon-x text-xl"></div></button>
+                            </div>
+                            <div className="p-5 overflow-y-auto">
+                                <p className="text-[11px] text-gray-500 mb-2">{editingTitleOrder.userDetails?.objectData?.fullName || 'Student'} · <span className="font-mono">{editingTitleOrder.objectData.regNumber}</span></p>
+                                <label className="form-label">Research Title</label>
+                                <textarea
+                                    ref={editTitleRef}
+                                    autoFocus
+                                    rows={3}
+                                    autoCapitalize="characters"
+                                    spellCheck={false}
+                                    placeholder="TYPE THE RESEARCH TITLE"
+                                    value={editTitleValue}
+                                    onChange={(e) => setEditTitleValue(formatResearchTitle(e.target.value))}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                                    style={{ overflow: 'hidden', resize: 'none' }}
+                                    className="input-field w-full font-bold tracking-wide leading-snug"
+                                />
+                            </div>
+                            <div className="p-4 border-t border-gray-100 flex gap-3 bg-white shrink-0">
+                                <button onClick={() => setEditingTitleOrder(null)} className="btn-outline w-1/3 py-2">CANCEL</button>
+                                <button onClick={handleSaveResearchTitle} disabled={!hasChanged || isSavingTitle} className="btn-primary w-2/3 py-2 shadow-md">
+                                    {isSavingTitle ? <div className="icon-loader animate-spin mr-2"></div> : null}
+                                    SAVE NEW TITLE
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    );
+                })()}
 
                 {selectedUserForDetails && (
                     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4">

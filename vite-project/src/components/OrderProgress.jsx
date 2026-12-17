@@ -1,6 +1,7 @@
 import React from 'react';
 import { Popup } from './SharedUI';
-import { calculateOrderProgress, dbCreateObject, dbDeleteUploadedImage, dbUpdateObject, dbUploadImage } from '../utils/db';
+import { calculateOrderProgress, dbCreateObject, dbDeleteUploadedImage, dbGetObject, dbUpdateObject, dbUploadImage, researchStepsData, RESEARCH_TITLE_STEP, RESEARCH_SUPERVISOR_STEP, isResearchSubDone, isResearchOrderData } from '../utils/db';
+import { decodeEntities, countWords, formatResearchTitle, formatSupervisorName } from '../utils/formatters';
 
 const orderProgressStepsData = [
     { title: "Uploading Logbook", subSteps: ["Week 1", "Week 2", "Week 3", "Week 4", "Week 5", "Week 6"] },
@@ -50,6 +51,10 @@ const iaaOrderProgressStepsData = [
 
 const getStepIcon = (title) => {
     if(title.includes('Uploading Your Complete Report')) return 'cloud-upload';
+    if(title === 'Research Title') return 'heading';
+    if(title === 'My Supervisor') return 'user-check';
+    if(title === 'Certification') return 'badge-check';
+    if(title === 'Abstract') return 'file-text';
     if(title.includes('Logbook')) return 'book';
     if(title.includes('Supervisors')) return 'users';
     if(title.includes('Cover Page')) return 'image';
@@ -108,10 +113,13 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
         ],
         [isIAA, extraWeeks.length]
     );
-    const baseSteps = isIAA ? iaaOrderProgressStepsData : orderProgressStepsData;
+    // Research Reports have their own steps (title, supervisor, front pages,
+    // five chapters...) with a real weight per task, and no logbooks.
+    const isResearch = isResearchOrderData(order.objectData);
+    const baseSteps = isResearch ? researchStepsData : (isIAA ? iaaOrderProgressStepsData : orderProgressStepsData);
     const orderProgressSteps = React.useMemo(
         () => baseSteps.map(step => step.title === "Uploading Logbook" ? { ...step, subSteps: logbookSubSteps } : step),
-        [logbookSubSteps, isIAA]
+        [logbookSubSteps, isIAA, isResearch]
     );
 
     // Pre-rename, every logbook slot (including IAA's added 7th/8th) was
@@ -209,6 +217,55 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
     // display text, never the key used to store/match progress.
     const supervisorModalTitle = (type) => (type === 'External UDOM Supervisor' && isIAA) ? 'External IAA Supervisor' : type;
     const [isSavingSupervisor, setIsSavingSupervisor] = React.useState(false);
+
+    // Research Report: change the title / supervisor entered when ordering.
+    const [researchEdit, setResearchEdit] = React.useState(null); // { type: 'title' | 'supervisor', value, saving }
+    const researchEditRef = React.useRef(null);
+    React.useLayoutEffect(() => {
+        const el = researchEditRef.current;
+        if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
+    }, [researchEdit?.value, researchEdit?.type]);
+
+    const isResearchEditValid = () => {
+        if (!researchEdit) return false;
+        const value = researchEdit.value.trim();
+        if (researchEdit.type === 'title') {
+            return countWords(value) >= 10 && value !== decodeEntities(order.objectData?.researchTitle || '').trim();
+        }
+        return countWords(value) >= 2 && value !== decodeEntities(order.objectData?.supervisorName || '').trim();
+    };
+
+    const handleResearchEditSave = async () => {
+        if (!researchEdit || researchEdit.saving || !isResearchEditValid()) return;
+        const value = researchEdit.value.trim();
+        const isTitle = researchEdit.type === 'title';
+        setResearchEdit(prev => ({ ...prev, saving: true }));
+        try {
+            // Start from the freshest copy of the order so a change the admin
+            // made in the meantime (ticks, order number) isn't overwritten.
+            let base = order.objectData;
+            try {
+                const fresh = await dbGetObject('field_report_order', order.objectId);
+                if (fresh?.objectData) base = fresh.objectData;
+            } catch (e) { /* fall back to what we have */ }
+            const patch = isTitle ? { researchTitle: value } : { supervisorName: value };
+            await dbUpdateObject('field_report_order', order.objectId, { ...base, ...patch });
+            onUpdateOrder(order.objectId, patch);
+            await dbCreateObject('notification', {
+                regNumber: user.regNumber,
+                title: isTitle ? 'Research Title Updated' : 'Supervisor Updated',
+                message: isTitle
+                    ? 'Your research title has been updated successfully.'
+                    : `You have successfully changed your supervisor to ${value}.`,
+                isRead: false,
+                icon: isTitle ? 'pen-line' : 'user-check'
+            });
+            setResearchEdit(null);
+        } catch (e) {
+            console.error('Failed to save research change', e);
+            setResearchEdit(prev => prev ? { ...prev, saving: false } : prev);
+        }
+    };
     const [isInputFocused, setIsInputFocused] = React.useState(false);
 
     React.useEffect(() => {
@@ -326,6 +383,34 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
         if (initialLoadDone && !hasAnimated) {
             setHasAnimated(true);
             
+            // Research Reports: no reminder popup at all. The only thing that
+            // remains is the open/close animation of the first two steps
+            // (Research Title, then My Supervisor), and only the very first
+            // time this order's tracking screen is ever opened.
+            if (isResearch) {
+                const seenKey = `research_tracking_seen_${order.objectId}`;
+                let alreadySeen = false;
+                try { alreadySeen = !!localStorage.getItem(seenKey); } catch (e) {}
+                if (!alreadySeen && !skipAnimations && initialExpandedStep === null) {
+                    try { localStorage.setItem(seenKey, '1'); } catch (e) {}
+                    setIsAnimatingSequence(true);
+                    setTimeout(() => {
+                        setExpandedStep(0); // open Research Title
+                        setTimeout(() => {
+                            setExpandedStep(null);
+                            setTimeout(() => {
+                                setExpandedStep(1); // open My Supervisor
+                                setTimeout(() => {
+                                    setExpandedStep(null);
+                                    setTimeout(() => setIsAnimatingSequence(false), 500);
+                                }, 1500);
+                            }, 1500);
+                        }, 1500);
+                    }, 400);
+                }
+                return;
+            }
+
             const hasNoLogs = logbooks.length === 0;
             const hasNoSups = !localSupervisors.internal && !localSupervisors.external;
             
@@ -389,6 +474,11 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
             if (order.objectData?.settled && order.objectData?.reportPdfUrl) return 'Completed';
             if (order.objectData?.settled && !order.objectData?.reportPdfUrl) return 'In Progress';
             return 'Pending';
+        }
+
+        if (isResearch) {
+            const done = subSteps.filter(sub => isResearchSubDone(order.objectData, progress, stepTitle, sub)).length;
+            return done === subSteps.length ? 'Completed' : done > 0 ? 'In Progress' : 'Pending';
         }
 
         let completedCount = 0;
@@ -844,7 +934,7 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
                         <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-lg p-3 shadow-inner flex flex-col gap-2">
                             <div className="flex justify-between items-start w-full">
                                 <h4 className="font-bold text-white text-[11px] truncate flex-1 pr-2">
-                                    {order.objectData?.reportType?.toUpperCase()} - {order.objectData?.organizationName?.toUpperCase()}
+                                    {isResearch ? 'RESEARCH REPORT' : `${order.objectData?.reportType?.toUpperCase()} - ${order.objectData?.organizationName?.toUpperCase()}`}
                                 </h4>
                                 <div className="flex items-center gap-2 shrink-0">
                                     {order.objectData?.status === 'PAID' ? (
@@ -984,7 +1074,7 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
                                                         const isProcessingLocally = isLogbook ? (log && !isDigitized) : isCompleteReportStep ? (order.objectData?.settled && !order.objectData?.reportPdfUrl) : false;
                                                         
                                                         const supData = isSupervisor ? (sub === 'Internal FIELD Supervisor' ? localSupervisors.internal : localSupervisors.external) : null;
-                                                        const subCompleted = isLogbook ? isDigitized : isSupervisor ? !!supData : isCompleteReportStep ? !!order.objectData?.reportPdfUrl : (progress[step.title] && progress[step.title][sub]);
+                                                        const subCompleted = isResearch ? isResearchSubDone(order.objectData, progress, step.title, sub) : isLogbook ? isDigitized : isSupervisor ? !!supData : isCompleteReportStep ? !!order.objectData?.reportPdfUrl : (progress[step.title] && progress[step.title][sub]);
                                                         
                                                         return (
                                                             <div 
@@ -999,6 +1089,20 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
                                                                             {sub === 'Internal FIELD Supervisor' ? 'Internal Supervisor' : sub === 'External UDOM Supervisor' ? 'External Supervisor' : sub === 'Recommendations to UDOM' && user?.university === "Institute of Accountancy Arusha" ? 'Recommendations to IAA' : sub}
                                                                         </span>
                                                                         
+                                                                        {isResearch && (step.title === RESEARCH_TITLE_STEP || step.title === RESEARCH_SUPERVISOR_STEP) && subCompleted && !order.objectData?.settled && (
+                                                                            <button
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    setResearchEdit(step.title === RESEARCH_TITLE_STEP
+                                                                                        ? { type: 'title', value: decodeEntities(order.objectData?.researchTitle || ''), saving: false }
+                                                                                        : { type: 'supervisor', value: decodeEntities(order.objectData?.supervisorName || ''), saving: false });
+                                                                                }}
+                                                                                className="w-14 text-center shrink-0 bg-blue-50 text-blue-600 hover:bg-blue-100 py-0.5 rounded text-[8px] font-bold transition-colors shadow-sm border border-blue-200"
+                                                                            >
+                                                                                CHANGE
+                                                                            </button>
+                                                                        )}
+
                                                                         {isCompleteReportStep && isProcessingLocally && (
                                                                             <span className="bg-yellow-100 text-yellow-600 px-2 py-0.5 rounded text-[9px] font-bold shadow-sm whitespace-nowrap">WRITING IN PROGRESS</span>
                                                                         )}
@@ -1047,13 +1151,38 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
                                                                     </div>
                                                                     
                                                                     <div className="flex items-center gap-2 shrink-0">
-                                                                        <span className="text-[9px] text-gray-400 font-bold hidden md:inline-block">~2%</span>
+                                                                        {isResearch
+                                                                            ? <span className="text-[9px] text-gray-400 font-bold">~{step.weights?.[sIndex]}%</span>
+                                                                            : <span className="text-[9px] text-gray-400 font-bold hidden md:inline-block">~2%</span>}
                                                                         <span className={`text-[9px] font-bold px-2 py-0.5 rounded transition-colors duration-300 ${subCompleted ? 'bg-green-100 text-green-600' : isProcessingLocally ? 'bg-yellow-100 text-yellow-700' : 'bg-gray-100 text-gray-500'}`}>
                                                                             {subCompleted ? 'Completed' : isProcessingLocally ? 'In Progress' : 'Pending'}
                                                                         </span>
                                                                     </div>
                                                                 </div>
                                                                 
+                                                                {isResearch && step.title === RESEARCH_TITLE_STEP && (
+                                                                    <div className={`mt-2.5 ml-4 bg-white rounded-lg p-3 shadow-sm flex flex-col w-full max-w-[420px] border border-l-4 ${subCompleted ? 'border-green-100 border-l-green-500' : 'border-blue-100 border-l-blue-500'}`}>
+                                                                        {subCompleted ? (
+                                                                            <span className="text-[11px] font-bold text-gray-900 leading-snug break-words">{decodeEntities(order.objectData?.researchTitle || '')}</span>
+                                                                        ) : (
+                                                                            <>
+                                                                                <span className="text-[11px] font-extrabold text-blue-600 tracking-wide">NO TITLE</span>
+                                                                                <span className="text-[10px] text-gray-500 mt-0.5">Your research title will be provided for you.</span>
+                                                                            </>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+                                                                {isResearch && step.title === RESEARCH_SUPERVISOR_STEP && subCompleted && (
+                                                                    <div className="mt-2.5 ml-4 bg-white border border-green-100 rounded-lg p-3 shadow-sm flex flex-col w-full max-w-[280px] border-l-4 border-l-green-500">
+                                                                        <div className="flex items-center gap-2 mb-1">
+                                                                            <div className="w-5 h-5 rounded bg-green-50 flex items-center justify-center text-green-600">
+                                                                                <div className="icon-user text-xs"></div>
+                                                                            </div>
+                                                                            <span className="text-[11px] font-bold text-gray-900 leading-tight break-words">{decodeEntities(order.objectData?.supervisorName || '')}</span>
+                                                                        </div>
+                                                                        <span className="text-[10px] text-gray-500 font-medium ml-7">SUPERVISOR</span>
+                                                                    </div>
+                                                                )}
                                                                 {isSupervisor && supData && (
                                                                     <div className="mt-2.5 ml-4 bg-white border border-green-100 rounded-lg p-3 shadow-sm flex flex-col w-full max-w-[280px] border-l-4 border-l-green-500">
                                                                         <div className="flex items-center gap-2 mb-1">
@@ -1086,6 +1215,60 @@ const OrderProgress = ({ order, user, onBack, getOrderNumber, onPayClick, initia
                     </div>
                 </div>
             </div>
+
+            {/* Research Title / Supervisor change popup */}
+            {researchEdit && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[120] flex items-center justify-center p-4 animate-fade-in pb-32 sm:pb-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 animate-fade-in-up border border-gray-100 max-h-[90vh] overflow-y-auto">
+                        <div className="flex justify-between items-center mb-4">
+                            <h3 className="text-lg font-bold text-gray-900">{researchEdit.type === 'title' ? 'Change Research Title' : 'Change Supervisor'}</h3>
+                            <button onClick={() => setResearchEdit(null)} className="text-gray-400 hover:text-gray-600">
+                                <div className="icon-x text-xl"></div>
+                            </button>
+                        </div>
+                        <div className="mb-5">
+                            <label className="block text-sm font-medium text-gray-700 mb-1">{researchEdit.type === 'title' ? 'Title' : "Supervisor's Name"}</label>
+                            {researchEdit.type === 'title' ? (
+                                <textarea
+                                    ref={researchEditRef}
+                                    autoFocus
+                                    rows={3}
+                                    autoCapitalize="characters"
+                                    autoCorrect="off"
+                                    spellCheck={false}
+                                    value={researchEdit.value}
+                                    onChange={(e) => setResearchEdit({ ...researchEdit, value: formatResearchTitle(e.target.value) })}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                                    style={{ overflow: 'hidden', resize: 'none' }}
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm font-bold tracking-wide leading-snug focus:outline-none focus:ring-2 focus:ring-[var(--primary-color)] focus:border-transparent transition-all"
+                                />
+                            ) : (
+                                <input
+                                    type="text"
+                                    autoFocus
+                                    autoCapitalize="characters"
+                                    value={researchEdit.value}
+                                    onChange={(e) => setResearchEdit({ ...researchEdit, value: formatSupervisorName(e.target.value) })}
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary-color)] focus:border-transparent uppercase transition-all"
+                                />
+                            )}
+                            <p className="text-[10px] text-gray-400 mt-1">
+                                {researchEdit.type === 'title'
+                                    ? `${Math.min(countWords(researchEdit.value), 10)}/10 words minimum`
+                                    : 'Capital letters, full stops (.) and dashes (-) only. At least two names.'}
+                            </p>
+                        </div>
+                        <button
+                            onClick={handleResearchEditSave}
+                            disabled={!isResearchEditValid() || researchEdit.saving}
+                            className="bg-[var(--primary-color)] text-white font-bold w-full py-2.5 rounded-lg hover:bg-[var(--primary-dark)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-2"
+                        >
+                            {researchEdit.saving ? <div className="icon-loader animate-spin"></div> : null}
+                            {researchEdit.saving ? 'SAVING...' : (researchEdit.type === 'title' ? 'SAVE TITLE' : 'SAVE SUPERVISOR')}
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Supervisor Modal */}
             {supervisorModal.isOpen && (

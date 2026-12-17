@@ -221,8 +221,103 @@ const IAA_REPORT_TASKS = {
     "Appendices": ["Informed Consent"]
 };
 
+// ---------------------------------------------------------------------
+// Research Report tracking steps
+// ---------------------------------------------------------------------
+// Shared by the student tracking screen, the admin Pending/Settled orders
+// and the progress percentage, so all three always agree. Each task has a
+// real weight (in % of the whole report): the heavy chapters (literature
+// review, methodology, findings) carry far more than a one-page section
+// like the Declaration. The weights of all tasks except the final upload
+// add up to 99, and uploading the complete report adds the last 1 - the
+// same "99% + 1%" convention Field Reports use - so a fully marked order is
+// exactly 100%.
+export const RESEARCH_TITLE_STEP = "Research Title";
+export const RESEARCH_SUPERVISOR_STEP = "My Supervisor";
+export const RESEARCH_UPLOAD_STEP = "Uploading Your Complete Report";
+
+const _rs = (title, tasks) => ({ title, subSteps: tasks.map(t => t[0]), weights: tasks.map(t => t[1]) });
+export const researchStepsData = [
+    _rs(RESEARCH_TITLE_STEP, [["Research Title", 2]]),
+    _rs(RESEARCH_SUPERVISOR_STEP, [["Supervisor", 1]]),
+    _rs("Declaration", [["Declaration", 1]]),
+    _rs("Certification", [["Certification", 1]]),
+    _rs("Abstract", [["Abstract", 3]]),
+    _rs("Acknowledgements", [["Acknowledgements", 1]]),
+    _rs("List of Figures", [["List of Figures", 1]]),
+    _rs("List of Tables", [["List of Tables", 1]]),
+    _rs("Abbreviations", [["Abbreviations", 1]]),
+    _rs("Chapter One: Introduction", [
+        ["Background", 3], ["Problem Statement", 3],
+        ["General Objective", 1], ["Specific Objectives", 1], ["Research Questions", 1],
+        ["Significance: Students", 0.5], ["Significance: Educators and Lecturers", 0.5],
+        ["Significance: University Administrators", 0.5], ["Significance: Policy Makers", 0.5],
+        ["Significance: Researchers and Academicians", 0.5], ["Significance: Parents and Guardians", 0.5]
+    ]),
+    _rs("Chapter Two: Literature Review", [
+        ["Introduction", 1], ["Definition of Key Concepts", 3], ["Theoretical Review", 5],
+        ["Empirical Literature Review", 8], ["Gaps in Existing Knowledge", 2], ["Conceptual Framework", 4]
+    ]),
+    _rs("Chapter Three: Research Methodology", [
+        ["Introduction", 1], ["Research Philosophy", 2], ["Research Design", 2], ["Research Approach", 2],
+        ["Research Strategy", 2], ["Questionnaire", 4], ["Area of Study", 1], ["Population of the Study", 1],
+        ["Sampling", 3], ["Ethical Considerations", 1]
+    ]),
+    _rs("Chapter Four: Findings and Discussion", [
+        ["Introduction", 1], ["Demographic Characteristics of Respondents", 6],
+        ["Discussion on Findings", 10], ["Summary of Discussion", 2]
+    ]),
+    _rs("Chapter Five: Conclusion and Recommendations", [
+        ["Introduction", 1], ["Conclusion", 2], ["Recommendation", 3], ["Suggestions", 1]
+    ]),
+    _rs("References", [["References", 4]]),
+    _rs("Appendices", [["Appendices", 3]]),
+    _rs(RESEARCH_UPLOAD_STEP, [["Complete Research Report", 1]])
+];
+
+export const isResearchOrderData = (orderData) => orderData?.reportType === 'Research Report';
+
+export const parseOrderProgress = (orderData) => {
+    try {
+        const raw = orderData?.progress;
+        if (!raw) return {};
+        return (typeof raw === 'string' ? JSON.parse(raw.replace(/&quot;/g, '"')) : raw) || {};
+    } catch (e) { return {}; }
+};
+
+// Is one task of a Research Report done? Title and Supervisor are done as
+// soon as they have been filled in (at order time, or later by the admin /
+// student when the student had no title); the final upload is done when the
+// report file exists; everything else is ticked by the admin.
+export const isResearchSubDone = (orderData, prog, stepTitle, sub) => {
+    if (stepTitle === RESEARCH_TITLE_STEP) return !!(orderData?.researchTitle || '').trim();
+    if (stepTitle === RESEARCH_SUPERVISOR_STEP) return !!(orderData?.supervisorName || '').trim();
+    if (stepTitle === RESEARCH_UPLOAD_STEP) return !!orderData?.reportPdfUrl;
+    return !!(prog && prog[stepTitle] && prog[stepTitle][sub]);
+};
+
+// Every task except the final upload is done -> the report is written.
+export const isResearchSettled = (orderData, prog) => researchStepsData.every(step =>
+    step.title === RESEARCH_UPLOAD_STEP || step.subSteps.every(sub => isResearchSubDone(orderData, prog, step.title, sub))
+);
+
+const calculateResearchProgress = (orderData) => {
+    const prog = parseOrderProgress(orderData);
+    let sum = 0;
+    researchStepsData.forEach(step => {
+        if (step.title === RESEARCH_UPLOAD_STEP) return;
+        step.subSteps.forEach((sub, i) => {
+            if (isResearchSubDone(orderData, prog, step.title, sub)) sum += step.weights[i];
+        });
+    });
+    let pct = Math.min(99, Math.floor(sum + 1e-9));
+    if (orderData.reportPdfUrl) pct += 1;
+    return pct;
+};
+
 export const calculateOrderProgress = (orderData, orderId, logbooksList, isIAA = false) => {
     let completed = 0;
+    const isResearchProgress = isResearchOrderData(orderData);
     // IAA students have their own, shorter chapter structure (see
     // OrderProgress.jsx), so their total task count differs from UDOM's.
     // Page 7-10 (IAA-only, self-added, not permanent) never count toward
@@ -279,6 +374,8 @@ export const calculateOrderProgress = (orderData, orderId, logbooksList, isIAA =
     let pct = Math.floor((completed / total) * 99);
     if (pct > 99) pct = 99;
     if (orderData.reportPdfUrl) pct += 1;
+    // Research Reports use their own weighted steps instead of equal tasks.
+    if (isResearchProgress) pct = calculateResearchProgress(orderData);
 
     let statusColor = 'bg-red-500';
     let statusTextClass = 'text-red-500';
