@@ -3,6 +3,8 @@ import Chart from 'chart.js/auto';
 import { Popup } from './SharedUI';
 import { Welcome } from './Welcome';
 import { calculateOrderProgress, dbCreateObject, dbDeleteObject, dbDeleteUploadedImage, dbListObjects, dbUpdateObject, dbUploadFile, dbUploadImage, researchStepsData, RESEARCH_TITLE_STEP, RESEARCH_SUPERVISOR_STEP, isResearchSubDone, isResearchSettled, parseOrderProgress } from '../utils/db';
+import { playSound, soundForButton } from '../utils/sounds';
+import { ToastContainer, TOAST_DURATION_MS } from './Toast';
 import { makeOrderNumber, orderNumberSeq, normalizeOrderNumber, isResearchOrder, formatTZS, getOrderAmount, decodeEntities, formatResearchTitle } from '../utils/formatters';
 
 // --- Admin panel permanent cache ------------------------------------------
@@ -185,6 +187,30 @@ const AdminDashboard = ({ onLogout }) => {
     const [editTitleValue, setEditTitleValue] = React.useState('');
     const [isSavingTitle, setIsSavingTitle] = React.useState(false);
     const editTitleRef = React.useRef(null);
+
+    // ---- Self-closing notifications (top right) + sounds ------------
+    const [toasts, setToasts] = React.useState([]);
+    // Dashboard stat card breakdown popup: 'pending' | 'settled' | 'revenue' | null
+    const [statBreakdown, setStatBreakdown] = React.useState(null);
+    const notify = (type, message) => {
+        const id = `${Date.now()}-${Math.random()}`;
+        playSound(type);
+        setToasts(prev => [...prev.slice(-3), { id, type, message }]);
+        setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), TOAST_DURATION_MS);
+    };
+    const dismissToast = (id) => setToasts(prev => prev.filter(t => t.id !== id));
+
+    // A matching sound for every button pressed in an action column or in a popup.
+    React.useEffect(() => {
+        const onClick = (e) => {
+            const btn = e.target.closest ? e.target.closest('button') : null;
+            if (!btn || btn.disabled) return;
+            if (!(btn.closest('td') || btn.closest('.fixed.inset-0'))) return;
+            playSound(soundForButton(btn));
+        };
+        document.addEventListener('click', onClick, true);
+        return () => document.removeEventListener('click', onClick, true);
+    }, []);
     // Pending / Settled / Cancelled orders and the tracking popup work on
     // Field Report and Research Report orders alike.
     const allOrders = [...fieldOrders, ...researchOrders];
@@ -658,8 +684,10 @@ const AdminDashboard = ({ onLogout }) => {
                     dbDeleteUploadedImage(userToDelete.objectData.photoUrl);
                 }
                 setUsers(users.filter(u => u.objectId !== userToDelete.objectId));
+                notify('delete', 'User deleted');
             } catch (e) {
                 console.error("Failed to delete user", e);
+                notify('error', 'Failed to delete user');
             } finally {
                 setShowPopup(false);
                 setUserToDelete(null);
@@ -677,8 +705,10 @@ const AdminDashboard = ({ onLogout }) => {
                 try {
                     await dbUpdateObject('user', user.objectId, { ...user.objectData, deleted: false });
                     setUsers(users.map(u => u.objectId === user.objectId ? { ...u, objectData: { ...u.objectData, deleted: false } } : u));
+                    notify('success', 'User restored successfully');
                 } catch(e) {
                     console.error("Failed to restore user", e);
+                    notify('error', 'Failed to restore user');
                 } finally {
                     setConfirmDialog(null);
                 }
@@ -697,8 +727,10 @@ const AdminDashboard = ({ onLogout }) => {
             setPasswordRequests(passwordRequests.map(r => 
                 r.objectId === request.objectId ? { ...r, objectData: { ...r.objectData, status: 'approved' } } : r
             ));
+            notify('success', 'Password request approved');
         } catch (e) {
             console.error("Failed to approve request", e);
+            notify('error', 'Failed to approve request');
         } finally {
             setProcessingRequests(prev => {
                 const next = { ...prev };
@@ -821,8 +853,10 @@ const AdminDashboard = ({ onLogout }) => {
             setFieldOrders(fieldOrders.map(o => 
                 o.objectId === order.objectId ? { ...o, objectData: updatedData } : o
             ));
+            notify(newStatus === 'PAID' ? 'success' : 'warning', `Order marked as ${newStatus}`);
         } catch(e) {
             console.error("Failed to update status", e);
+            notify('error', 'Failed to update order status');
         }
     };
 
@@ -866,8 +900,10 @@ const AdminDashboard = ({ onLogout }) => {
             }
             setResearchOrders(prev => prev.map(o => o.objectId === order.objectId ? { ...o, objectData: updatedData } : o));
             setSelectedResearchOrderForDetails(prev => prev && prev.objectId === order.objectId ? { ...prev, objectData: updatedData } : prev);
+            notify(newStatus === 'PAID' ? 'success' : 'warning', `Order marked as ${newStatus}`);
         } catch (e) {
             console.error('Failed to update research order status', e);
+            notify('error', 'Failed to update order status');
         }
     };
 
@@ -882,8 +918,10 @@ const AdminDashboard = ({ onLogout }) => {
                     await dbDeleteObject('field_report_order', orderId);
                     setResearchOrders(prev => prev.filter(o => o.objectId !== orderId));
                     setSelectedResearchOrderForDetails(prev => prev && prev.objectId === orderId ? null : prev);
+                    notify('delete', 'Order deleted');
                 } catch (e) {
                     console.error('Failed to delete research order', e);
+                    notify('error', 'Failed to delete order');
                 } finally {
                     setConfirmDialog(null);
                 }
@@ -935,8 +973,10 @@ const AdminDashboard = ({ onLogout }) => {
             setResearchOrders(prev => prev.map(o => o.objectId === editingTitleOrder.objectId ? { ...o, objectData: updatedData } : o));
             setSelectedResearchOrderForDetails(prev => prev && prev.objectId === editingTitleOrder.objectId ? { ...prev, objectData: updatedData } : prev);
             setEditingTitleOrder(null);
+            notify('success', hadTitle ? 'Research title updated' : 'Research title added');
         } catch (e) {
             console.error('Failed to save research title', e);
+            notify('error', 'Failed to save the new title');
             setInfoDialog({ title: 'Save Failed', message: 'The new title could not be saved. Please try again.', icon: '⚠️' });
         } finally {
             setIsSavingTitle(false);
@@ -975,8 +1015,10 @@ const AdminDashboard = ({ onLogout }) => {
                     const newObjectData = { ...rest, status: restoredStatus };
                     await dbUpdateObject('field_report_order', order.objectId, newObjectData);
                     applyOrderData(order.objectId, newObjectData);
+                    notify('success', 'Order restored successfully');
                 } catch (e) {
                     console.error("Failed to restore order", e);
+                    notify('error', 'Failed to restore order');
                 } finally {
                     setConfirmDialog(null);
                 }
@@ -998,8 +1040,10 @@ const AdminDashboard = ({ onLogout }) => {
                         dbDeleteUploadedImage(orderToDelete.objectData.reportPdfUrl);
                     }
                     setFieldOrders(fieldOrders.filter(o => o.objectId !== orderId));
+                    notify('delete', 'Order deleted');
                 } catch(e) {
                     console.error("Failed to delete order", e);
+                    notify('error', 'Failed to delete order');
                 } finally {
                     setConfirmDialog(null);
                 }
@@ -1141,6 +1185,13 @@ const AdminDashboard = ({ onLogout }) => {
             
             const updatedOrder = { ...order, objectData: newObjectData };
             applyOrderData(order.objectId, updatedOrder.objectData);
+            if (isSettled && !order.objectData.settled) {
+                notify('success', 'Order completed and moved to Settled Orders');
+            } else if (isTurningOff) {
+                notify('warning', `${subStep} unmarked`);
+            } else {
+                notify('success', `${subStep} marked as completed`);
+            }
             if (trackingOrder && trackingOrder.objectId === order.objectId) {
                 if (isSettled && !order.objectData.settled) {
                     setTrackingOrder(null);
@@ -1157,6 +1208,7 @@ const AdminDashboard = ({ onLogout }) => {
             }
         } catch(e) {
             console.error(e);
+            notify('error', 'Failed to update the task');
         }
     };
 
@@ -1225,8 +1277,10 @@ const AdminDashboard = ({ onLogout }) => {
                         };
                         await dbUpdateObject('field_report_order', order.objectId, finalObjectData);
                         applyOrderData(order.objectId, finalObjectData);
+                        notify('success', 'Report uploaded successfully');
                     } catch(err) {
                         console.error(err);
+                        notify('error', 'Failed to upload the report');
                     }
                 };
                 reader.readAsDataURL(file);
@@ -1248,7 +1302,7 @@ const AdminDashboard = ({ onLogout }) => {
                 reader.onload = async (ev) => {
                     const img = new Image();
                     img.onerror = () => {
-                        alert("Invalid image format or corrupted file. Please try another image.");
+                        notify('error', 'Invalid image format or corrupted file. Please try another image.');
                         setDigitizingState(prev => {
                             const next = { ...prev };
                             delete next[logbookId];
@@ -1330,6 +1384,7 @@ const AdminDashboard = ({ onLogout }) => {
                                     logbookStatus: 'digitized'
                                 };
                                 await dbUpdateObject('logbook', logbookId, newObj);
+                                notify('success', 'Logbook digitized successfully');
                                 
                                 setLogbooks(prev => {
                                     const nextLogs = prev.map(l => l.objectId === logbookId ? { ...l, objectData: newObj } : l);
@@ -1391,7 +1446,7 @@ const AdminDashboard = ({ onLogout }) => {
                             }
                         } catch(err) {
                             console.error("Upload error: ", err);
-                            alert("Failed to upload digitized logbook.");
+                            notify('error', 'Failed to upload digitized logbook');
                         } finally {
                             setDigitizingState(prev => {
                                 const next = { ...prev };
@@ -1660,7 +1715,13 @@ const AdminDashboard = ({ onLogout }) => {
                     ))}
                 </nav>
                 <div className="p-3 border-t border-gray-800/50 mt-auto shrink-0">
-                    <button onClick={onLogout} className="w-full flex items-center justify-center gap-2 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:text-red-300 transition-colors py-2 rounded-lg font-bold text-xs">
+                    <button onClick={() => setConfirmDialog({
+                        title: "Log Out",
+                        message: "Are you sure you want to log out?",
+                        icon: "🚪",
+                        confirmText: "YES, LOG OUT",
+                        onConfirm: () => { setConfirmDialog(null); onLogout(); }
+                    })} className="w-full flex items-center justify-center gap-2 bg-red-500/10 text-red-400 hover:bg-red-500/20 hover:text-red-300 transition-colors py-2 rounded-lg font-bold text-xs">
                         <div className="icon-log-out text-sm"></div> SIGN OUT
                     </button>
                 </div>
@@ -1711,17 +1772,99 @@ const AdminDashboard = ({ onLogout }) => {
                             const u = users.find(user => user.objectData.regNumber === order.objectData.regNumber);
                             return u && !u.objectData.deleted;
                         });
+                        const activeResearchOrders = researchOrders.filter(order => {
+                            const u = users.find(user => user.objectData.regNumber === order.objectData.regNumber);
+                            return u && !u.objectData.deleted;
+                        });
+                        const isPendingOrder = o => o.objectData.status === 'PAID' && !o.objectData.settled;
+                        const isSettledOrder = o => o.objectData.settled && o.objectData.status !== 'CANCELLED';
+                        const isPaidOrder = o => o.objectData.status === 'PAID';
+                        const fieldPaidCount = activeFieldOrders.filter(isPaidOrder).length;
+                        const researchPaid = activeResearchOrders.filter(isPaidOrder);
+                        const fieldRevenue = fieldPaidCount * 15000;
+                        const researchRevenue = researchPaid.reduce((sum, o) => sum + (o.objectData.amount || getOrderAmount(o.objectData)), 0);
+                        const pendingField = activeFieldOrders.filter(isPendingOrder).length;
+                        const pendingResearch = activeResearchOrders.filter(isPendingOrder).length;
+                        const settledField = activeFieldOrders.filter(isSettledOrder).length;
+                        const settledResearch = activeResearchOrders.filter(isSettledOrder).length;
+                        // What each clickable stat card breaks down into.
+                        const breakdowns = {
+                            pending: { title: 'Pending Orders', note: 'Paid orders that are not settled yet', icon: 'clock', color: 'orange', field: pendingField, research: pendingResearch, fmt: v => String(v), fieldSub: 'orders', researchSub: 'orders' },
+                            settled: { title: 'Settled Reports', note: 'Orders that are fully completed', icon: 'circle-check', color: 'green', field: settledField, research: settledResearch, fmt: v => String(v), fieldSub: 'orders', researchSub: 'orders' },
+                            revenue: { title: 'Total Revenue', note: 'From all paid orders', icon: 'banknote', color: 'emerald', field: fieldRevenue, research: researchRevenue, fmt: v => 'TZS ' + v.toLocaleString(), fieldSub: `${fieldPaidCount} paid order${fieldPaidCount === 1 ? '' : 's'}`, researchSub: `${researchPaid.length} paid order${researchPaid.length === 1 ? '' : 's'}` }
+                        };
+                        const activeBreakdown = statBreakdown ? breakdowns[statBreakdown] : null;
                         return (
-                        <div className="h-full overflow-y-auto edge-scrollbar w-full px-4 md:px-8 py-4 md:py-8 absolute inset-0">
+                        <div className="h-full overflow-y-auto edge-scrollbar w-full px-4 md:px-8 pt-2 pb-4 md:pb-8 absolute inset-0">
+                            {activeBreakdown && (() => {
+                                const total = activeBreakdown.field + activeBreakdown.research;
+                                const c = activeBreakdown.color;
+                                const rows = [
+                                    { label: 'Field Report Orders', icon: 'file-text', value: activeBreakdown.field, sub: activeBreakdown.fieldSub },
+                                    { label: 'Research Report Orders', icon: 'book-open', value: activeBreakdown.research, sub: activeBreakdown.researchSub }
+                                ];
+                                return (
+                                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4" onClick={() => setStatBreakdown(null)}>
+                                        <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl border border-gray-200 animate-fade-in-up" onClick={(e) => e.stopPropagation()}>
+                                            <div className="p-5 border-b border-gray-100 flex items-start justify-between gap-3 bg-gray-50">
+                                                <div className="flex items-center gap-3 min-w-0">
+                                                    <div className={`w-10 h-10 shrink-0 rounded-xl bg-${c}-50 flex items-center justify-center text-${c}-500 text-xl`}>
+                                                        <div className={`icon-${activeBreakdown.icon}`}></div>
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <h3 className="font-bold text-gray-900 text-base leading-tight">{activeBreakdown.title}</h3>
+                                                        <p className="text-[11px] text-gray-500">{activeBreakdown.note}</p>
+                                                    </div>
+                                                </div>
+                                                <button onClick={() => setStatBreakdown(null)} className="text-gray-400 hover:text-gray-600 shrink-0"><div className="icon-x text-xl"></div></button>
+                                            </div>
+                                            <div className="p-5 space-y-4">
+                                                <div className="text-center">
+                                                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Total</p>
+                                                    <p className="text-3xl font-black text-gray-900 leading-tight">{activeBreakdown.fmt(total)}</p>
+                                                </div>
+                                                {rows.map(r => {
+                                                    const pct = total > 0 ? Math.round((r.value / total) * 100) : 0;
+                                                    return (
+                                                        <div key={r.label} className="bg-gray-50 border border-gray-100 rounded-xl p-3">
+                                                            <div className="flex items-center justify-between gap-3">
+                                                                <div className="flex items-center gap-2 min-w-0">
+                                                                    <div className={`icon-${r.icon} text-${c}-500`}></div>
+                                                                    <span className="text-xs font-bold text-gray-800 truncate">{r.label}</span>
+                                                                </div>
+                                                                <span className="text-sm font-black text-gray-900 shrink-0">{activeBreakdown.fmt(r.value)}</span>
+                                                            </div>
+                                                            <div className="mt-2 h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                                                                <div className={`h-full bg-${c}-500 rounded-full transition-all duration-500`} style={{ width: `${pct}%` }}></div>
+                                                            </div>
+                                                            <div className="flex justify-between mt-1 text-[10px] text-gray-500">
+                                                                <span>{r.sub}</span>
+                                                                <span>{pct}%</span>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div className="p-4 border-t border-gray-100 bg-white">
+                                                <button onClick={() => setStatBreakdown(null)} className="btn-outline w-full py-2">CLOSE</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
                             <div className="max-w-7xl mx-auto space-y-4 pb-10">
                                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                                 {[
                                     { label: 'Total Users', val: users.filter(u => !u.objectData.deleted).length.toString(), icon: 'users', color: 'blue' },
-                                    { label: 'Pending Orders', val: activeFieldOrders.filter(o => o.objectData.status === 'PAID' && !o.objectData.settled).length.toString(), icon: 'clock', color: 'orange' },
-                                    { label: 'Settled Reports', val: activeFieldOrders.filter(o => o.objectData.settled && o.objectData.status !== 'CANCELLED').length.toString(), icon: 'circle-check', color: 'green' },
-                                    { label: 'Total Revenue', val: 'TZS ' + (activeFieldOrders.filter(o => o.objectData.status === 'PAID').length * 15000).toLocaleString(), icon: 'banknote', color: 'emerald' }
+                                    { key: 'pending', label: 'Pending Orders', val: (pendingField + pendingResearch).toString(), icon: 'clock', color: 'orange' },
+                                    { key: 'settled', label: 'Settled Reports', val: (settledField + settledResearch).toString(), icon: 'circle-check', color: 'green' },
+                                    { key: 'revenue', label: 'Total Revenue', val: 'TZS ' + (fieldRevenue + researchRevenue).toLocaleString(), icon: 'banknote', color: 'emerald' }
                                 ].map((stat, i) => (
-                                    <div key={i} className="bg-white rounded-xl shadow-sm p-4 border border-gray-100 flex flex-col hover:shadow-md transition-shadow">
+                                    <div
+                                        key={i}
+                                        onClick={stat.key ? () => { playSound('click'); setStatBreakdown(stat.key); } : undefined}
+                                        className={`bg-white rounded-xl shadow-sm p-4 border border-gray-100 flex flex-col hover:shadow-md transition-shadow ${stat.key ? 'cursor-pointer hover:border-gray-300 active:scale-[0.98]' : ''}`}
+                                    >
                                         <div className="flex justify-between items-start mb-2">
                                             <div className={`w-8 h-8 rounded-lg bg-${stat.color}-50 flex items-center justify-center text-${stat.color}-500 text-lg`}>
                                                 <div className={`icon-${stat.icon}`}></div>
@@ -1798,7 +1941,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )})()}
 
                     {activeTab === 'Registered Users' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Registered Users")}
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
@@ -1879,7 +2022,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Deleted Users' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Deleted Users")}
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
@@ -1951,7 +2094,8 @@ const AdminDashboard = ({ onLogout }) => {
                                                                             setResearchOrders(researchOrders.filter(o => o.objectData.regNumber !== regNumber));
                                                                             setLogbooks(logbooks.filter(l => l.objectData.regNumber !== regNumber));
                                                                             setPasswordRequests(passwordRequests.filter(r => r.objectData.regNumber !== regNumber));
-                                                                        } catch(e) { console.error(e); }
+                                                                            notify('delete', 'User permanently deleted');
+                                                                        } catch(e) { console.error(e); notify('error', 'Failed to delete user'); }
                                                                         setConfirmDialog(null);
                                                                     }
                                                                 })} className="bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 px-2 py-1 rounded text-[10px] font-bold transition-colors shadow-sm inline-flex items-center gap-1">
@@ -1971,7 +2115,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
                     
                     {activeTab === 'Password Requests' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Password Requests")}
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
@@ -2022,7 +2166,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Field Report Orders' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("All Field Report Orders")}
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
@@ -2093,7 +2237,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Research Report Orders' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("All Research Report Orders")}
                                 {(() => {
@@ -2185,7 +2329,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Logbooks' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Logbooks")}
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
@@ -2359,7 +2503,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Pending Orders' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Pending Orders (Paid & Unsettled)")}
                                 <div className="mt-0 flex-1 min-h-0 flex flex-col">
@@ -2370,7 +2514,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Settled Orders' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Settled Reports")}
                                 <div className="mt-0 flex-1 min-h-0 flex flex-col">
@@ -2381,7 +2525,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Cancelled Orders' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Cancelled Orders")}
                                 <div className="mt-0 flex-1 min-h-0 flex flex-col">
@@ -2392,7 +2536,7 @@ const AdminDashboard = ({ onLogout }) => {
                     )}
 
                     {activeTab === 'Supervisors' && (
-                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 py-4 md:py-8 overflow-hidden">
+                        <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto relative flex flex-col h-full">
                                 {renderSearchHeader("Supervisors")}
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col mt-4 flex-1 min-h-0">
@@ -2593,6 +2737,8 @@ const AdminDashboard = ({ onLogout }) => {
                     </div>
                 )}
 
+                <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+
                 <Popup 
                     isOpen={!!confirmDialog}
                     title={confirmDialog?.title}
@@ -2600,7 +2746,7 @@ const AdminDashboard = ({ onLogout }) => {
                     icon={confirmDialog?.icon}
                     onConfirm={confirmDialog?.onConfirm}
                     onCancel={() => setConfirmDialog(null)}
-                    confirmText="YES, CONFIRM"
+                    confirmText={confirmDialog?.confirmText || "YES, CONFIRM"}
                 />
 
                 {unmarkDialog && (

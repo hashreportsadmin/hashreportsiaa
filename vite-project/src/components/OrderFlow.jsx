@@ -1648,7 +1648,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
         org: { icon: 'building', text: 'Organization Details' },
         location: { icon: 'map-pin', text: 'Location' },
         dates: { icon: 'calendar-days', text: 'Field Dates' },
-        title: { icon: 'type', text: 'Title' },
+        title: { icon: 'book', text: 'Research Title' },
         supervisor: { icon: 'user-check', text: 'Supervisor' },
         payment: { icon: 'wallet', text: 'Payment Details' },
         confirm: { icon: 'circle-check', text: 'Confirmation' }
@@ -2115,7 +2115,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                     {opt.value === 'HAVE' && formData.titleOption === 'HAVE' && (
 
                                 <div className="animate-fade-in-up">
-                                    <label className="form-label">Title</label>
+                                    <label className="form-label">Research Title</label>
                                     <textarea
                                         ref={titleRef}
                                         autoFocus
@@ -2147,7 +2147,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                         <div className="space-y-5 animate-fade-in-up">
                             <ValidatedInput 
                                 label="Supervisor's Name"
-                                placeholder="E.G. DR. JOHN M. KIMARO"
+                                placeholder="E.G DR. HASHIMU S. HALIFA"
                                 value={formData.supervisorName}
                                 onChange={(e) => setFormData({...formData, supervisorName: formatSupervisorName(e.target.value)})}
                                 validate={v => countWords(v) < MIN_SUPERVISOR_WORDS ? "At least two names are required" : null}
@@ -2201,7 +2201,7 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                 {isResearch ? (
                                     <>
                                         <div className="flex justify-between border-b border-gray-200 pb-2 gap-4">
-                                            <span className="text-gray-500 shrink-0">Title</span>
+                                            <span className="text-gray-500 shrink-0">Research Title</span>
                                             {formData.titleOption === 'HAVE' ? (
                                                 <span className="font-medium text-gray-900 text-right break-words min-w-0">{formData.researchTitle.trim()}</span>
                                             ) : (
@@ -2234,11 +2234,11 @@ const OrderFlow = ({ isOpen, onClose, user, onOrderPlaced }) => {
                                     </>
                                 )}
                                 <div className="flex justify-between border-b border-gray-200 pb-2">
-                                    <span className="text-gray-500">Pay Phone</span>
+                                    <span className="text-gray-500">Payment Number</span>
                                     <span className="font-medium text-gray-900">{formData.paymentPhone}</span>
                                 </div>
                                 <div className="flex justify-between pb-1 gap-4">
-                                    <span className="text-gray-500">Pay Name</span>
+                                    <span className="text-gray-500">Payment Name</span>
                                     <span className="font-medium text-gray-900 text-right">{formData.paymentName}</span>
                                 </div>
                             </div>

@@ -4,6 +4,7 @@ import { OrderProgress } from './OrderProgress';
 import { Popup, ValidatedInput } from './SharedUI';
 import { Welcome } from './Welcome';
 import { calculateOrderProgress, dbCreateObject, dbGetStudentDashboardData, dbListMinimalByField, dbListObjects, dbListObjectsByField, dbUpdateObject } from '../utils/db';
+import { playSound } from '../utils/sounds';
 import { makeOrderNumber, normalizeOrderNumber, formatPhone, isResearchOrder, isOrderCompleted, getOrderAmount, formatTZS } from '../utils/formatters';
 
 // --- Dashboard order/logbook cache ---------------------------------------
@@ -59,6 +60,8 @@ const StudentDashboard = ({ onLogout }) => {
     const [showOrdersPopup, setShowOrdersPopup] = React.useState(false);
     const [showSupportPopup, setShowSupportPopup] = React.useState(false);
     const [showNoOrderUploadPopup, setShowNoOrderUploadPopup] = React.useState(false);
+    // Shown for a moment after an order is placed, before the Airtel payment popup.
+    const [orderPlacedLabel, setOrderPlacedLabel] = React.useState(null);
     const [showNotificationsScreen, setShowNotificationsScreen] = React.useState(false);
     const [showProfileScreen, setShowProfileScreen] = React.useState(false);
 
@@ -352,6 +355,20 @@ const StudentDashboard = ({ onLogout }) => {
 
     const unreadNotificationsCount = notifications.filter(n => !n.objectData.isRead).length;
 
+    // Logging out always asks for confirmation first.
+    const handleLogoutClick = () => {
+        setConfirmAction({
+            title: "Log Out",
+            message: "Are you sure you want to log out?",
+            icon: "🚪",
+            confirmText: "YES, LOG OUT",
+            cancelText: "STAY LOGGED IN",
+            cancelButtonClass: "btn-primary !bg-blue-600 !hover:bg-blue-700 !border-none text-white shadow-md",
+            confirmButtonClass: "btn-primary !bg-red-600 !hover:bg-red-700 !border-none text-white shadow-md",
+            onConfirm: () => { setConfirmAction(null); onLogout(); }
+        });
+    };
+
     const handleUploadLogbookClick = () => {
         // Logbooks only exist for Field Report orders, so a Research Report
         // in progress doesn't count here.
@@ -498,7 +515,7 @@ const StudentDashboard = ({ onLogout }) => {
                 </nav>
                 
                 <div className="p-4 border-t border-gray-100">
-                    <button onClick={onLogout} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold transition-colors text-red-500 bg-red-50 hover:bg-red-100 border border-red-100">
+                    <button onClick={handleLogoutClick} className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-bold transition-colors text-red-500 bg-red-50 hover:bg-red-100 border border-red-100">
                         <div className="icon-log-out text-xl"></div> SIGN OUT
                     </button>
                 </div>
@@ -671,7 +688,7 @@ const StudentDashboard = ({ onLogout }) => {
                                 }} className="flex-1 bg-blue-50 text-blue-600 border border-blue-100 hover:bg-blue-100 font-bold py-3 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2 text-sm">
                                     <div className="icon-key"></div> CHANGE PASSWORD
                                 </button>
-                                <button onClick={onLogout} className="flex-1 bg-blue-600 text-white hover:bg-blue-700 font-bold py-3 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
+                                <button onClick={handleLogoutClick} className="flex-1 bg-blue-600 text-white hover:bg-blue-700 font-bold py-3 rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
                                     <div className="icon-log-out"></div> LOGOUT
                                 </button>
                             </div>
@@ -1310,6 +1327,19 @@ const StudentDashboard = ({ onLogout }) => {
                 </div>
             )}
 
+            {/* Order placed successfully */}
+            {orderPlacedLabel && (
+                <div className="fixed inset-0 z-[170] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-[16rem] px-6 py-7 flex flex-col items-center text-center animate-fade-in-up">
+                        <svg className="success-circle w-20 h-20 mb-4" viewBox="0 0 80 80" aria-hidden="true">
+                            <circle cx="40" cy="40" r="38" fill="#22c55e" />
+                            <path className="success-tick" d="M24 41 L35 52 L57 29" fill="none" stroke="#ffffff" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <p className="text-sm font-bold text-gray-900 leading-snug">Your {orderPlacedLabel} order was placed successfully</p>
+                    </div>
+                </div>
+            )}
+
             <OrderFlow 
                 key={orderFlowKey}
                 isOpen={showOrderFlow} 
@@ -1318,8 +1348,15 @@ const StudentDashboard = ({ onLogout }) => {
                 onOrderPlaced={(newOrder) => {
                     updateUserOrders(prev => [newOrder, ...prev]);
                     setShowOrderFlow(false);
-                    pushInnerScreenState();
-                    setShowPaymentPopup(true);
+                    // Success popup (green circle + animated tick + sound) first,
+                    // then the Airtel payment popup.
+                    setOrderPlacedLabel(isResearchOrder(newOrder.objectData) ? 'Research Report' : 'Field Report');
+                    playSound('success');
+                    setTimeout(() => {
+                        setOrderPlacedLabel(null);
+                        pushInnerScreenState();
+                        setShowPaymentPopup(true);
+                    }, 2400);
                 }} 
             />
 
