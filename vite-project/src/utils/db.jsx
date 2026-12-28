@@ -390,3 +390,21 @@ export const calculateOrderProgress = (orderData, orderId, logbooksList, isIAA =
 
     return { pct, color: statusColor, textColor: statusTextClass, status: statusLabel };
 };
+
+// --- Which rows any admin has already viewed (shared by all devices) -------
+// Kept in its own table so marking a row never overwrites the order itself.
+export const dbListViewedIds = async () => {
+    const ids = [];
+    for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabaseClient.from('admin_viewed').select('objectid').order('objectid').range(from, from + 999);
+        if (error) throw error;
+        ids.push(...data.map(d => d.objectid));
+        if (data.length < 1000) return ids;
+    }
+};
+
+export const dbMarkViewed = async (ids) => {
+    const { error } = await supabaseClient.from('admin_viewed')
+        .upsert(ids.map(objectid => ({ objectid })), { onConflict: 'objectid', ignoreDuplicates: true });
+    if (error) throw error;
+};

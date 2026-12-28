@@ -2,6 +2,7 @@ import React from 'react';
 import { OrderFlow } from './OrderFlow';
 import { OrderProgress } from './OrderProgress';
 import { Popup, ValidatedInput } from './SharedUI';
+import { BookingModal } from './Appointments';
 import { Welcome } from './Welcome';
 import { calculateOrderProgress, dbCreateObject, dbGetStudentDashboardData, dbListMinimalByField, dbListObjects, dbListObjectsByField, dbUpdateObject } from '../utils/db';
 import { playSound } from '../utils/sounds';
@@ -61,6 +62,8 @@ const StudentDashboard = ({ onLogout }) => {
     const [showSupportPopup, setShowSupportPopup] = React.useState(false);
     const [showNoOrderUploadPopup, setShowNoOrderUploadPopup] = React.useState(false);
     // Shown for a moment after an order is placed, before the Airtel payment popup.
+    const [showNoOrderBookingPopup, setShowNoOrderBookingPopup] = React.useState(false);
+    const [showBooking, setShowBooking] = React.useState(false);
     const [orderPlacedLabel, setOrderPlacedLabel] = React.useState(null);
     const [showNotificationsScreen, setShowNotificationsScreen] = React.useState(false);
     const [showProfileScreen, setShowProfileScreen] = React.useState(false);
@@ -237,19 +240,20 @@ const StudentDashboard = ({ onLogout }) => {
     // Handle back button for inner screens
     React.useEffect(() => {
         const handlePopStateInner = (e) => {
-            if (showDeletePopup) setShowDeletePopup(false);
+            if (showBooking) setShowBooking(false);
+            else if (showDeletePopup) setShowDeletePopup(false);
             else if (showChangePasswordPopup) setShowChangePasswordPopup(false);
             else if (showNotificationsScreen) setShowNotificationsScreen(false);
             else if (showProfileScreen) setShowProfileScreen(false);
-            else if (showOrdersPopup) setShowOrdersPopup(false);
             else if (showPaymentPopup) setShowPaymentPopup(false);
             else if (viewingOrderId) setViewingOrderId(null);
             else if (showSupportPopup) setShowSupportPopup(false);
             else if (showOrderFlow) setShowOrderFlow(false);
+            else if (showOrdersPopup) setShowOrdersPopup(false);
         };
         window.addEventListener('popstate', handlePopStateInner);
         return () => window.removeEventListener('popstate', handlePopStateInner);
-    }, [showNotificationsScreen, showProfileScreen, showOrdersPopup, showPaymentPopup, viewingOrderId, showSupportPopup, showOrderFlow, showDeletePopup, showChangePasswordPopup]);
+    }, [showNotificationsScreen, showProfileScreen, showOrdersPopup, showPaymentPopup, viewingOrderId, showSupportPopup, showOrderFlow, showDeletePopup, showChangePasswordPopup, showBooking]);
 
 
     const handlePlaceNewOrderClick = () => {
@@ -385,6 +389,19 @@ const StudentDashboard = ({ onLogout }) => {
         }
     };
 
+    // Booking needs at least one Field or Research Report order
+    // (cancelled orders are already left out of userOrders)
+    const handleBookAppointmentClick = () => {
+        if (userOrders.length > 0) {
+            pushInnerScreenState();
+            setShowBooking(true);
+        } else {
+            playSound('warning');
+            setShowNoOrderBookingPopup(true);
+            setTimeout(() => setShowNoOrderBookingPopup(false), 4000);
+        }
+    };
+
     const handleNotificationClick = async (notif) => {
         if (!notif.objectData.isRead) {
             await dbUpdateObject('notification', notif.objectId, { ...notif.objectData, isRead: true });
@@ -487,7 +504,7 @@ const StudentDashboard = ({ onLogout }) => {
                         setShowProfileScreen(false);
                         setViewingOrderId(null);
                     }} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-colors ${showOrdersPopup ? 'bg-blue-50 text-blue-600' : 'text-gray-500 hover:bg-gray-50'}`}>
-                        <div className="icon-clipboard-list text-xl"></div> Orders
+                        <div className="icon-clipboard-list text-xl"></div> My Orders
                     </button>
                     <button onClick={handlePlaceNewOrderClick} className="w-full flex items-center justify-center gap-2 px-4 py-3.5 rounded-xl font-bold transition-colors bg-[var(--primary-color)] text-white hover:bg-[var(--primary-dark)] shadow-md mt-6">
                         <div className="icon-plus text-lg"></div> New Order
@@ -698,6 +715,93 @@ const StudentDashboard = ({ onLogout }) => {
                         </div>
                     </div>
                 </div>
+            ) : showOrdersPopup ? (
+                <div className="flex-1 flex flex-col bg-gray-50 min-h-screen animate-fade-in">
+                    <div className="bg-[var(--primary-color)] pt-5 pb-4 px-5 flex items-center justify-between sticky top-0 z-20 shadow-md shrink-0">
+                        <button onClick={() => window.history.back()} aria-label="Back" className="text-white hover:bg-white/20 p-1.5 rounded-full transition-colors flex items-center justify-center -ml-1.5">
+                            <div className="icon-arrow-left text-xl"></div>
+                        </button>
+                        <h2 className="text-white font-bold text-lg">My Orders</h2>
+                        <div className="w-7" />
+                    </div>
+                    <div className="p-4 pb-28 md:pb-8 space-y-4 w-full max-w-2xl mx-auto">
+                        {userOrders.length === 0 ? (
+                                <div className="bg-white rounded-xl p-8 shadow-sm border border-gray-100 flex flex-col items-center justify-center text-center">
+                                    <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mb-4">
+                                        <div className="icon-file-x text-3xl text-gray-400"></div>
+                                    </div>
+                                    <p className="text-gray-600 font-medium text-sm mb-4">No Any Placed Order.</p>
+                                    <button onClick={() => { handlePlaceNewOrderClick(); }} className="btn-primary py-2 px-6 text-sm">
+                                        PLACE NEW ORDER
+                                    </button>
+                                </div>
+                            ) : (
+                                userOrders.map(order => (
+                                    <div 
+                                        key={order.objectId}
+                                        onClick={() => { pushInnerScreenState(); setTrackingKey(Date.now()); setInitialTrackingStep(null); setViewingOrderId(order.objectId); setSkipAnimations(false); }} 
+                                        className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 relative overflow-hidden cursor-pointer hover:shadow-md transition-shadow group"
+                                    >
+                                        <div className="absolute top-0 left-0 w-1 h-full bg-blue-600 rounded-l-xl group-hover:w-1.5 transition-all"></div>
+                                        <div className="flex justify-between items-start mb-1.5 pl-1.5">
+                                            <div className="flex items-center gap-2">
+                                                {order.objectData.status === 'PAID' ? (
+                                                    <>
+                                                        <span className="bg-green-100 text-green-700 text-[9px] font-bold px-1.5 py-0.5 rounded">PAID</span>
+                                                        <span className="text-[9px] font-bold"><span className="text-gray-900">Order No:</span> <span className="text-blue-600">{getOrderNumber(order)}</span></span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <span className="bg-red-100 text-red-700 text-[9px] font-bold px-1.5 py-0.5 rounded">UNPAID</span>
+                                                        <button onClick={(e) => { e.stopPropagation(); pushInnerScreenState(); setShowPaymentPopup(true); }} className="bg-orange-100 text-orange-600 hover:bg-orange-200 transition-colors px-2 py-0.5 rounded text-[9px] font-bold flex items-center shadow-sm">
+                                                            <div className="icon-wallet mr-1"></div> Click here to pay
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </div>
+                                            <button className="text-blue-600 text-[10px] font-semibold flex items-center bg-blue-50 px-2 py-1 rounded group-hover:bg-blue-100 transition-colors">
+                                                View <div className="icon-arrow-right ml-1"></div>
+                                            </button>
+                                        </div>
+                                        <div className="pl-1.5">
+                                            <h4 className="font-bold text-gray-900 text-xs mb-1 truncate" title={getOrderCardTitle(order.objectData)}>
+                                                {getOrderCardTitle(order.objectData)}
+                                            </h4>
+                                            <div className="flex items-center justify-between mb-2">
+                                                <div className="flex items-center gap-1.5 text-gray-500 text-[10px]">
+                                                    <div className="icon-calendar text-[12px]"></div>
+                                                    <span>Order Date: {new Date(order.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                                                </div>
+                                                {order.objectData.status === 'UNPAID' && (
+                                                    <button 
+                                                        onClick={(e) => { e.stopPropagation(); handleCancelOrder(order.objectId); }} 
+                                                        className="text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 px-2 py-0.5 rounded text-[9px] font-bold transition-colors shadow-sm"
+                                                    >
+                                                        CANCEL ORDER
+                                                    </button>
+                                                )}
+                                            </div>
+                                            
+                                            {(() => {
+                                                const { pct, color, textColor, status } = getProgressInfo(order.objectData, order.objectId);
+                                                return (
+                                                    <div className="flex flex-col gap-1 w-full mt-1">
+                                                        <div className="flex justify-between items-end">
+                                                            <span className={`text-[10px] font-bold ${textColor}`}>{status}</span>
+                                                            <span className="text-[10px] font-bold text-gray-600">{pct}%</span>
+                                                        </div>
+                                                        <div className="w-full bg-gray-100 rounded-full h-1.5 overflow-hidden flex">
+                                                            <div className={`${color} h-full rounded-full transition-all duration-500`} style={{ width: `${pct}%` }}></div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })()}
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                    </div>
+                </div>
             ) : (
                 <>
             {/* Header & Profile Section (Dark Blue) */}
@@ -812,10 +916,10 @@ const StudentDashboard = ({ onLogout }) => {
                             <span className="text-[9px] text-center text-gray-600 leading-tight">Place New<br/>Order</span>
                         </div>
                         <div className="flex flex-col items-center gap-1.5 w-full">
-                            <button onClick={() => { pushInnerScreenState(); setShowOrdersPopup(true); }} disabled={isFetching} className="w-full max-w-[3.5rem] aspect-square bg-purple-50 border border-purple-100 rounded-xl flex items-center justify-center text-purple-600 shadow-sm mx-auto disabled:opacity-50">
-                                <div className="icon-file-search text-xl"></div>
+                            <button onClick={handleBookAppointmentClick} disabled={isFetching} className="w-full max-w-[3.5rem] aspect-square bg-purple-50 border border-purple-100 rounded-xl flex items-center justify-center text-purple-600 shadow-sm mx-auto disabled:opacity-50">
+                                <div className="icon-calendar text-xl"></div>
                             </button>
-                            <span className="text-[9px] text-center text-gray-600 leading-tight">My<br/>Orders</span>
+                            <span className="text-[9px] text-center text-gray-600 leading-tight">Book<br/>Appointment</span>
                         </div>
                         <div className="flex flex-col items-center gap-1.5 w-full">
                             <button onClick={handleUploadLogbookClick} disabled={isFetching} className="w-full max-w-[3.5rem] aspect-square bg-green-50 border border-green-100 rounded-xl flex items-center justify-center text-green-600 shadow-sm mx-auto disabled:opacity-50">
@@ -959,7 +1063,7 @@ const StudentDashboard = ({ onLogout }) => {
                         <div className={`flex items-center justify-center mb-1 transition-all duration-300 ease-in-out ${showOrdersPopup ? 'w-8 h-8 bg-blue-600 text-white rounded-full shadow-md shadow-blue-600/30 text-base' : 'w-8 h-8 bg-transparent text-current text-2xl'}`}>
                             <div className="icon-clipboard-list"></div>
                         </div>
-                        <span className="text-[10px] font-medium">Orders</span>
+                        <span className="text-[10px] font-medium">My Orders</span>
                     </button>
                     
                     {/* Center FAB */}
@@ -1003,97 +1107,6 @@ const StudentDashboard = ({ onLogout }) => {
                 <div className="h-6"></div>
 
             {/* My Orders Popup */}
-            {showOrdersPopup && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in">
-                    <div className="bg-[#f8f9fc] rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] h-fit flex flex-col overflow-hidden animate-fade-in-up border border-gray-100">
-                        <div className="bg-white p-4 border-b border-gray-100 flex justify-center items-center shrink-0">
-                            <h3 className="font-bold text-gray-900 text-lg flex items-center gap-2">
-                                <div className="icon-clipboard-list text-[var(--primary-color)]"></div> My Orders
-                            </h3>
-                        </div>
-                        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                            {userOrders.length === 0 ? (
-                                <div className="bg-white rounded-xl p-8 shadow-sm border border-gray-100 flex flex-col items-center justify-center text-center">
-                                    <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mb-4">
-                                        <div className="icon-file-x text-3xl text-gray-400"></div>
-                                    </div>
-                                    <p className="text-gray-600 font-medium text-sm mb-4">No Any Placed Order.</p>
-                                    <button onClick={() => { setShowOrdersPopup(false); handlePlaceNewOrderClick(); }} className="btn-primary py-2 px-6 text-sm">
-                                        PLACE NEW ORDER
-                                    </button>
-                                </div>
-                            ) : (
-                                userOrders.map(order => (
-                                    <div 
-                                        key={order.objectId}
-                                        onClick={() => { setShowOrdersPopup(false); pushInnerScreenState(); setTrackingKey(Date.now()); setInitialTrackingStep(null); setViewingOrderId(order.objectId); setSkipAnimations(false); }} 
-                                        className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 relative overflow-hidden cursor-pointer hover:shadow-md transition-shadow group"
-                                    >
-                                        <div className="absolute top-0 left-0 w-1 h-full bg-blue-600 rounded-l-xl group-hover:w-1.5 transition-all"></div>
-                                        <div className="flex justify-between items-start mb-1.5 pl-1.5">
-                                            <div className="flex items-center gap-2">
-                                                {order.objectData.status === 'PAID' ? (
-                                                    <>
-                                                        <span className="bg-green-100 text-green-700 text-[9px] font-bold px-1.5 py-0.5 rounded">PAID</span>
-                                                        <span className="text-[9px] font-bold"><span className="text-gray-900">Order No:</span> <span className="text-blue-600">{getOrderNumber(order)}</span></span>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <span className="bg-red-100 text-red-700 text-[9px] font-bold px-1.5 py-0.5 rounded">UNPAID</span>
-                                                        <button onClick={(e) => { e.stopPropagation(); setShowOrdersPopup(false); pushInnerScreenState(); setShowPaymentPopup(true); }} className="bg-orange-100 text-orange-600 hover:bg-orange-200 transition-colors px-2 py-0.5 rounded text-[9px] font-bold flex items-center shadow-sm">
-                                                            <div className="icon-wallet mr-1"></div> Click here to pay
-                                                        </button>
-                                                    </>
-                                                )}
-                                            </div>
-                                            <button className="text-blue-600 text-[10px] font-semibold flex items-center bg-blue-50 px-2 py-1 rounded group-hover:bg-blue-100 transition-colors">
-                                                View <div className="icon-arrow-right ml-1"></div>
-                                            </button>
-                                        </div>
-                                        <div className="pl-1.5">
-                                            <h4 className="font-bold text-gray-900 text-xs mb-1 truncate" title={getOrderCardTitle(order.objectData)}>
-                                                {getOrderCardTitle(order.objectData)}
-                                            </h4>
-                                            <div className="flex items-center justify-between mb-2">
-                                                <div className="flex items-center gap-1.5 text-gray-500 text-[10px]">
-                                                    <div className="icon-calendar text-[12px]"></div>
-                                                    <span>Order Date: {new Date(order.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
-                                                </div>
-                                                {order.objectData.status === 'UNPAID' && (
-                                                    <button 
-                                                        onClick={(e) => { e.stopPropagation(); setShowOrdersPopup(false); handleCancelOrder(order.objectId); }} 
-                                                        className="text-red-500 hover:text-red-700 bg-red-50 hover:bg-red-100 px-2 py-0.5 rounded text-[9px] font-bold transition-colors shadow-sm"
-                                                    >
-                                                        CANCEL ORDER
-                                                    </button>
-                                                )}
-                                            </div>
-                                            
-                                            {(() => {
-                                                const { pct, color, textColor, status } = getProgressInfo(order.objectData, order.objectId);
-                                                return (
-                                                    <div className="flex flex-col gap-1 w-full mt-1">
-                                                        <div className="flex justify-between items-end">
-                                                            <span className={`text-[10px] font-bold ${textColor}`}>{status}</span>
-                                                            <span className="text-[10px] font-bold text-gray-600">{pct}%</span>
-                                                        </div>
-                                                        <div className="w-full bg-gray-100 rounded-full h-1.5 overflow-hidden flex">
-                                                            <div className={`${color} h-full rounded-full transition-all duration-500`} style={{ width: `${pct}%` }}></div>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })()}
-                                        </div>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                        <div className="p-4 border-t border-gray-100 bg-white shrink-0">
-                            <button onClick={() => window.history.back()} className="btn-outline w-full py-2 font-bold">CLOSE</button>
-                        </div>
-                    </div>
-                </div>
-            )}
 
             {/* Support Center Popup */}
             {showSupportPopup && (
@@ -1327,7 +1340,23 @@ const StudentDashboard = ({ onLogout }) => {
                 </div>
             )}
 
+            {showNoOrderBookingPopup && (
+                <div className="fixed inset-0 z-[150] bg-transparent">
+                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-orange-50 rounded-xl shadow-2xl p-5 w-[90%] max-w-sm border border-orange-200 overflow-hidden">
+                        <div className="flex flex-col items-center text-center gap-3 relative z-10">
+                            <div className="icon-triangle-alert text-orange-500 text-5xl shrink-0"></div>
+                            <p className="text-sm font-bold text-orange-900 leading-relaxed">
+                                There is no any available order. Place a Field Report or Research Report order to book an appointment.
+                            </p>
+                        </div>
+                        <div className="absolute bottom-0 left-0 h-1 bg-orange-500 animate-shrink-4s"></div>
+                    </div>
+                </div>
+            )}
+
             {/* Order placed successfully */}
+            {showBooking && <BookingModal user={user} onClose={() => window.history.back()} />}
+
             {orderPlacedLabel && (
                 <div className="fixed inset-0 z-[170] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
                     <div className="bg-white rounded-2xl shadow-2xl w-full max-w-[16rem] px-6 py-7 flex flex-col items-center text-center animate-fade-in-up">

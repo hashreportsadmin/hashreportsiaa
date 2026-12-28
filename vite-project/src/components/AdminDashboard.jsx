@@ -1,9 +1,11 @@
 import React from 'react';
 import Chart from 'chart.js/auto';
 import { Popup } from './SharedUI';
+import { AdminAppointments } from './Appointments';
+import { useAdminBadges } from '../utils/useUnviewed';
 import { Welcome } from './Welcome';
 import { calculateOrderProgress, dbCreateObject, dbDeleteObject, dbDeleteUploadedImage, dbListObjects, dbUpdateObject, dbUploadFile, dbUploadImage, researchStepsData, RESEARCH_TITLE_STEP, RESEARCH_SUPERVISOR_STEP, isResearchSubDone, isResearchSettled, parseOrderProgress } from '../utils/db';
-import { playSound, soundForButton } from '../utils/sounds';
+import { playSound } from '../utils/sounds';
 import { ToastContainer, TOAST_DURATION_MS } from './Toast';
 import { makeOrderNumber, orderNumberSeq, normalizeOrderNumber, isResearchOrder, formatTZS, getOrderAmount, decodeEntities, formatResearchTitle } from '../utils/formatters';
 
@@ -201,16 +203,7 @@ const AdminDashboard = ({ onLogout }) => {
     const dismissToast = (id) => setToasts(prev => prev.filter(t => t.id !== id));
 
     // A matching sound for every button pressed in an action column or in a popup.
-    React.useEffect(() => {
-        const onClick = (e) => {
-            const btn = e.target.closest ? e.target.closest('button') : null;
-            if (!btn || btn.disabled) return;
-            if (!(btn.closest('td') || btn.closest('.fixed.inset-0'))) return;
-            playSound(soundForButton(btn));
-        };
-        document.addEventListener('click', onClick, true);
-        return () => document.removeEventListener('click', onClick, true);
-    }, []);
+    
     // Pending / Settled / Cancelled orders and the tracking popup work on
     // Field Report and Research Report orders alike.
     const allOrders = [...fieldOrders, ...researchOrders];
@@ -310,7 +303,8 @@ const AdminDashboard = ({ onLogout }) => {
     const activityChartRef = React.useRef(null);
     const activityInstanceRef = React.useRef(null);
 
-    const navItems = ['Dashboard', 'Registered Users', 'Deleted Users', 'Password Requests', 'Field Report Orders', 'Research Report Orders', 'Logbooks', 'Supervisors', 'Pending Orders', 'Settled Orders', 'Cancelled Orders'];
+    const badges = useAdminBadges(fieldOrders, researchOrders, users, activeTab);
+    const navItems = ['Dashboard', 'Registered Users', 'Deleted Users', 'Password Requests', 'Field Report Orders', 'Research Report Orders', 'Logbooks', 'Appointments', 'Supervisors', 'Pending Orders', 'Settled Orders', 'Cancelled Orders'];
 
     const loadData = async () => {
         try {
@@ -1708,9 +1702,12 @@ const AdminDashboard = ({ onLogout }) => {
                         <button 
                             key={item}
                             onClick={() => { setActiveTab(item); setIsMobileMenuOpen(false); }}
-                            className={`w-full text-left px-3 py-1.5 rounded-lg transition-all duration-200 text-[12px] font-medium ${activeTab === item ? 'bg-[var(--primary-color)] text-white shadow-sm shadow-blue-500/20' : 'hover:bg-gray-800 hover:text-white'}`}
+                            className={`relative w-full text-left px-3 py-1.5 rounded-lg transition-all duration-200 text-[12px] font-medium ${activeTab === item ? 'bg-[var(--primary-color)] text-white shadow-sm shadow-blue-500/20' : 'hover:bg-gray-800 hover:text-white'}`}
                         >
                             {item}
+                            {badges[item] > 0 && (
+                                <span aria-label={`${badges[item]} unviewed`} className="absolute top-0 right-1 min-w-[1.1rem] h-[1.1rem] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">{badges[item] > 99 ? '99+' : badges[item]}</span>
+                            )}
                         </button>
                     ))}
                 </nav>
@@ -1862,7 +1859,7 @@ const AdminDashboard = ({ onLogout }) => {
                                 ].map((stat, i) => (
                                     <div
                                         key={i}
-                                        onClick={stat.key ? () => { playSound('click'); setStatBreakdown(stat.key); } : undefined}
+                                        onClick={stat.key ? () => { setStatBreakdown(stat.key); } : undefined}
                                         className={`bg-white rounded-xl shadow-sm p-4 border border-gray-100 flex flex-col hover:shadow-md transition-shadow ${stat.key ? 'cursor-pointer hover:border-gray-300 active:scale-[0.98]' : ''}`}
                                     >
                                         <div className="flex justify-between items-start mb-2">
@@ -1939,6 +1936,15 @@ const AdminDashboard = ({ onLogout }) => {
                         </div>
                         </div>
                     )})()}
+
+                    {activeTab === 'Appointments' && (
+                        <div className="absolute inset-0 flex flex-col px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
+                            <div className="max-w-7xl w-full mx-auto flex flex-col h-full">
+                                {renderSearchHeader("Appointments")}
+                                <AdminAppointments query={searchQuery} />
+                            </div>
+                        </div>
+                    )}
 
                     {activeTab === 'Registered Users' && (
                         <div className="absolute inset-0 flex flex-col w-full h-full px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
