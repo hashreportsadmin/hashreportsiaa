@@ -389,16 +389,34 @@ const StudentDashboard = ({ onLogout }) => {
         }
     };
 
-    // Booking needs at least one Field or Research Report order
-    // (cancelled orders are already left out of userOrders)
-    const handleBookAppointmentClick = () => {
-        if (userOrders.length > 0) {
-            pushInnerScreenState();
-            setShowBooking(true);
-        } else {
-            playSound('warning');
-            setShowNoOrderBookingPopup(true);
-            setTimeout(() => setShowNoOrderBookingPopup(false), 4000);
+    // Booking needs an order shown under "Your Order in Progress" (Field or
+    // Research Report). Without one, a student who already has appointments
+    // can still open the popup to view them, but cannot book.
+    const checkingAppointments = React.useRef(false);
+    const showNoOrderWarning = () => {
+        playSound('warning');
+        setShowNoOrderBookingPopup(true);
+        setTimeout(() => setShowNoOrderBookingPopup(false), 4000);
+    };
+    const openBooking = () => {
+        pushInnerScreenState();
+        setShowBooking(true);
+    };
+    const handleBookAppointmentClick = async () => {
+        if (currentOrder) return openBooking();
+        if (checkingAppointments.current) return;
+        checkingAppointments.current = true;
+        try {
+            const res = await dbListObjectsByField('appointment', 'regNumber', user.regNumber, 100, true);
+            if (res.items.length > 0) openBooking();
+            else showNoOrderWarning();
+        } catch (e) {
+            // Can't tell if there are appointments: open the view-only popup,
+            // which reports the loading problem itself.
+            console.error("Failed to check appointments", e);
+            openBooking();
+        } finally {
+            checkingAppointments.current = false;
         }
     };
 
@@ -1346,7 +1364,7 @@ const StudentDashboard = ({ onLogout }) => {
                         <div className="flex flex-col items-center text-center gap-3 relative z-10">
                             <div className="icon-triangle-alert text-orange-500 text-5xl shrink-0"></div>
                             <p className="text-sm font-bold text-orange-900 leading-relaxed">
-                                There is no any available order. Place a Field Report or Research Report order to book an appointment.
+                                You have no order in progress. Place a Field Report or Research Report order to book an appointment.
                             </p>
                         </div>
                         <div className="absolute bottom-0 left-0 h-1 bg-orange-500 animate-shrink-4s"></div>
@@ -1355,7 +1373,8 @@ const StudentDashboard = ({ onLogout }) => {
             )}
 
             {/* Order placed successfully */}
-            {showBooking && <BookingModal user={user} onClose={() => window.history.back()} />}
+            {showBooking && <BookingModal user={user} onClose={() => window.history.back()}
+                onBookBlocked={currentOrder ? null : () => { window.history.back(); showNoOrderWarning(); }} />}
 
             {orderPlacedLabel && (
                 <div className="fixed inset-0 z-[170] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">

@@ -1,7 +1,7 @@
 import React from 'react';
 import Chart from 'chart.js/auto';
 import { Popup } from './SharedUI';
-import { AdminAppointments } from './Appointments';
+import { AdminAppointments, AdminBookButton } from './Appointments';
 import { useAdminBadges } from '../utils/useUnviewed';
 import { Welcome } from './Welcome';
 import { calculateOrderProgress, dbCreateObject, dbDeleteObject, dbDeleteUploadedImage, dbListObjects, dbUpdateObject, dbUploadFile, dbUploadImage, researchStepsData, RESEARCH_TITLE_STEP, RESEARCH_SUPERVISOR_STEP, isResearchSubDone, isResearchSettled, parseOrderProgress } from '../utils/db';
@@ -132,6 +132,7 @@ const AdminDashboard = ({ onLogout }) => {
     const adminAuthority = localStorage.getItem('adminAuthority') || "Chief Executive Officer";
     const [activeTab, setActiveTab] = React.useState('Dashboard');
     const [searchQuery, setSearchQuery] = React.useState('');
+    const [adminBooking, setAdminBooking] = React.useState(false);
     // Client-side pagination for the large browsable tables (Registered
     // Users, Field Report Orders, Logbooks). This doesn't reduce database
     // egress by itself (the full cached list is already loaded once per
@@ -1500,10 +1501,13 @@ const AdminDashboard = ({ onLogout }) => {
         return 'In Progress';
     };
 
-    const renderSearchHeader = (title) => (
+    const renderSearchHeader = (title, titleAction) => (
         <div className="sticky top-0 z-20 bg-gray-50 pb-2 pt-0 shrink-0">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                <h1 className="text-lg font-bold text-[var(--primary-color)]">{title}</h1>
+                <div className="flex items-center gap-2">
+                    <h1 className="text-lg font-bold text-[var(--primary-color)]">{title}</h1>
+                    {titleAction}
+                </div>
                 <div className="relative max-w-xs w-full">
                     <input 
                         type="text"
@@ -1940,8 +1944,8 @@ const AdminDashboard = ({ onLogout }) => {
                     {activeTab === 'Appointments' && (
                         <div className="absolute inset-0 flex flex-col px-4 md:px-8 pt-2 pb-4 md:pb-8 overflow-hidden">
                             <div className="max-w-7xl w-full mx-auto flex flex-col h-full">
-                                {renderSearchHeader("Appointments")}
-                                <AdminAppointments query={searchQuery} />
+                                {renderSearchHeader("Appointments", <AdminBookButton onClick={() => setAdminBooking(true)} />)}
+                                <AdminAppointments query={searchQuery} students={users.filter(u => !u.objectData.deleted)} booking={adminBooking} onCloseBooking={() => setAdminBooking(false)} />
                             </div>
                         </div>
                     )}

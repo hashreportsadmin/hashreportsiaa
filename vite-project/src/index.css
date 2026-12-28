@@ -98,3 +98,7 @@
 @keyframes success-tick { from { stroke-dashoffset: 40; } to { stroke-dashoffset: 0; } }
 .success-circle { animation: success-pop 0.45s ease-out both; }
 .success-tick { stroke-dasharray: 40; stroke-dashoffset: 40; animation: success-tick 0.4s ease-out 0.4s forwards; }
+
+/* ---- Slow pulse on the student's "Approve" button for a meeting the admin booked ---- */
+@keyframes approve-pulse { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(0, 119, 190, 0.55); } 50% { transform: scale(1.07); box-shadow: 0 0 0 6px rgba(0, 119, 190, 0); } }
+.approve-pulse { animation: approve-pulse 2.4s ease-in-out infinite; }

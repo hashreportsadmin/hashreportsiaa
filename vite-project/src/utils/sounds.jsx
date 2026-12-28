@@ -54,6 +54,8 @@ const SOUNDS = {
     delete: (c) => {
         tone(c, { freq: 440, dur: 0.22, type: 'triangle', slideTo: 150, gain: 0.11 });
     },
+    // one notch of the time roller
+    tick: (c) => tone(c, { freq: 1700, dur: 0.025, type: 'triangle', gain: 0.06 }),
     // button taps
     click: (c) => tone(c, { freq: 900, dur: 0.05, type: 'square', gain: 0.03 }),
     toggle: (c) => {
